@@ -1,0 +1,12 @@
+stage=setup seconds=0.000116799
+stage=input seconds=0.000008365
+STREAM_COMMIT columns=128 rows=16 batch_columns=8 zero_columns=55 source_s=0.001299053 encode_s=0.001385646 hash_update_s=0.000135275 hash_finalize_tree_s=0.000049010
+{"buckets":21,"pcs_blocks":1,"seconds":0.002986614,"stage":"committed"}
+stage=claims seconds=0.000163574
+stage=tbv_cross_terms seconds=0.000272244
+stage=folded_tbv seconds=0.000068935
+STREAM_OPEN opening_vector_s=0.007951521
+STREAM_OPEN freivalds_fold_s=0.007183489
+STREAM_COMMIT columns=128 rows=16 batch_columns=8 zero_columns=55 source_s=0.000977828 encode_s=0.001179044 hash_update_s=0.000094550 hash_finalize_tree_s=0.000033943
+STREAM_OPEN query_encode_and_authenticate_s=0.002383304
+{"active_entries":2305,"bucket_count":21,"cache_mode":"recompute","claim_generation_seconds":0.000163574,"commit_seconds":0.002986614,"field":"KoalaBear/KoalaBear^4","input_seconds":8.365e-6,"input_stream_blake2s":null,"interleave_columns":128,"logical_entries":4096,"matrix_count":4,"opening_with_serialization_seconds":0.028281486,"pcs_layout":"whole-matrix-interleaved","proof_blake2s":"[12, db, 68, e2, dd, 56, 49, 4e, 84, f0, 73, 9b, 2e, a3, 7, fe, 28, 7d, 96, e6, 10, 38, 38, 19, 88, 6f, 40, 7f, 11, 50, 24, 7]","proof_bytes":40425,"prover_profile":{"conversion_seconds":0.00007831,"eo":{"binary_eo_seconds":0.000337179,"consistency_check_seconds":0.000135728,"folded_tbv_seconds":0.000068935,"packed_witness_seconds":0.000318117,"tbv_cross_terms_seconds":0.000272244},"native_openings":1,"packed_eo_seconds":0.001158135,"pcs_decide_seconds":5.728e-6,"pcs_native_opening_seconds":0.019006447,"pcs_open_seconds":0.026977742,"pcs_projection_seconds":0.007870531,"pcs_reconstruction_seconds":0.000015571,"pcs_sumcheck_seconds":6.579e-6,"terminal_batch_binding_seconds":0.0,"terminal_batch_folding_seconds":0.0},"prover_threads":64,"public_commitment_json_bytes":471,"root_bytes":32,"scope":"public-metadata ParComm complete flow","setup_seconds":0.000116799,"total_prover_seconds":0.0312681,"verified":true,"verifier_profile":{"authenticated_roots":1,"conversion_eo_seconds":0.000123702,"native_openings":1,"pcs_seconds":0.000813133},"verifier_threads":1,"verify_decode_seconds":0.001181026,"workflow_wall_seconds":0.036325344}

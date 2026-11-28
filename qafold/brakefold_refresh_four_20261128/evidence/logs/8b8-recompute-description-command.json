@@ -1,0 +1,11 @@
+[
+  "python3",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/f65521/modelconvert.py",
+  "describe-json",
+  "--input",
+  "/data/mscong1/model-data/Llama-3.1-8B-W8A8",
+  "--model-family",
+  "llama-w8a8",
+  "--storage-dtype",
+  "i8"
+]

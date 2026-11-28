@@ -170,6 +170,23 @@ ops!(
     |value: Self| Self(value.0.map(|entry| -entry))
 );
 impl ShortFieldElement for KoalaBearExt4 {
+    #[inline]
+    fn transform4_slices<const MOBIUS: bool>(parts: [&mut [Self]; 4]) {
+        simd::transform4::<MOBIUS>(parts);
+    }
+
+    fn sub_assign_slice(output: &mut [Self], input: &[Self]) { simd::subtract(output, input); }
+    fn mul_assign_rows(left: &mut [Self], alpha: &[Self], columns: usize,
+        prepared: Option<&crate::qafold_short::PreparedEncodingMultipliers<Self>>, offset: usize) {
+        if let Some(prepared) = prepared {
+            simd::multiply_prepared_rows(left, alpha, &prepared.words[4 * offset..4 * (offset + alpha.len())], columns);
+        } else {
+            for (row, &scalar) in left.chunks_exact_mut(columns).zip(alpha) {
+                for value in row { *value *= scalar; }
+            }
+        }
+    }
+
     fn prepare_encoding_multipliers(values: &[Self]) -> Option<crate::qafold_short::PreparedEncodingMultipliers<Self>> {
         Some(crate::qafold_short::PreparedEncodingMultipliers {
             words: values.iter().flat_map(|value| value.0.iter().map(|coefficient|
@@ -280,6 +297,9 @@ impl ShortExtensionField<KoalaBear> for KoalaBearExt4 {
     }
 }
 impl ShortExtensionField<KoalaBearExt4> for KoalaBearExt4 {
+    fn mul_add_base_slice(output: &mut [Self], input: &[Self], scalar: Self) {
+        simd::add_scaled(output, input, scalar);
+    }
     fn from_base(value: Self) -> Self {
         value
     }

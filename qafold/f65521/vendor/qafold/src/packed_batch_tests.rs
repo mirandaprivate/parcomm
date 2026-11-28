@@ -1,5 +1,79 @@
 use super::*;
 
+#[test]
+fn model_scale_parameter_and_binding_size_audit() {
+    for limit in [0, 1024] {
+        let sequence = crate::qafold_short::ShortQaFold::<F>::new_with_terminal_message_limit(
+            1usize << (30 - LANES.ilog2() as usize), 32, 2, 2, [0x51; 32], limit,
+        ).unwrap();
+        let top = sequence.top_code().unwrap();
+        let rows = top.codeword_len().unwrap();
+        let queries = top.num_queries(100, sequence.proximity_rf_layers(), rows).unwrap();
+        let cols = sequence.base_columns().unwrap();
+        let per_root = 9 + queries * (16 + cols * <F as ShortBaseField>::CANONICAL_BYTES + rows.ilog2() as usize * 32);
+        println!("parameter_audit field={} tail_limit={limit} levels={} terminal_message={} queries={queries} row_bytes={} merkle_height={} legacy_70b_binding_bytes={}",
+            <F as ShortBaseField>::NAME, sequence.codes().len(), sequence.codes()[0].message_len(),
+            cols * <F as ShortBaseField>::CANONICAL_BYTES, rows.ilog2(), 16 + 129 * per_root);
+    }
+}
+
+#[test]
+fn compressed_batch_authenticates_rows_and_shared_zero_blocks() {
+    let pcs = PackedPcs::new_with_terminal_limit(16, 32, 100, [0x51; 32], 1024).unwrap();
+    let block_source = |block, index| if block < 2 { B::zero() } else { source(block, index) };
+    let data = (0..4).map(|block| pcs.commit((0..1<<16).map(|i| block_source(block, i)).collect()).unwrap()).collect::<Vec<_>>();
+    let roots = data.iter().map(PackedData::commitment).collect::<Vec<_>>();
+    let point = vec![F::from_u64(13); 18];
+    let proof = pcs.open_batch_from_fn(data, &point, b"compressed-rows", block_source).unwrap();
+    pcs.verify_batch(&roots, &point, proof.claimed_value, &proof.wire, b"compressed-rows").unwrap();
+    let binding = 8 + 16 + LANES * 16 + 2 * 3 * 16 + 32
+        + (16 - LANES.ilog2() as usize) * 32 + 16 + 8;
+    assert_eq!(&proof.wire[binding..binding+8], b"QAFOLDB2");
+    let binding_len = u64::from_le_bytes(proof.wire[binding-8..binding].try_into().unwrap()) as usize;
+    let legacy_binding = pcs.pc.expanded_fold_size(&pcs.pp, 4, &proof.wire[binding..binding+binding_len]).unwrap();
+    println!("wire_audit field={} blocks=4 zero_blocks=2 log_n=16 legacy_binding_bytes={legacy_binding} compact_binding_bytes={binding_len} legacy_total_bytes={} compact_total_bytes={}",
+        <F as ShortBaseField>::NAME, proof.wire.len() - binding_len + legacy_binding, proof.wire.len());
+    assert!(binding_len < legacy_binding);
+    // Mutate the first dictionary hash (partial-row format) or first revealed field.
+    let offset = if proof.wire[binding + 16] == 0 { binding + 25 } else { binding + 41 };
+    let mut invalid = proof.wire.clone();
+    invalid[offset] ^= 1;
+    assert!(pcs.verify_batch(&roots, &point, proof.claimed_value, &invalid, b"compressed-rows").is_err());
+    let mut bad_roots = roots.clone();
+    bad_roots[1] = roots[2].clone();
+    assert!(pcs.verify_batch(&bad_roots, &point, proof.claimed_value, &proof.wire, b"compressed-rows").is_err());
+}
+
+#[test]
+fn early_terminal_cutoff_preserves_claim_and_authentication() {
+    let log_n = 18;
+    let blocks = 2;
+    let mut rng = StdRng::seed_from_u64(20261112);
+    let point = (0..log_n + 1).map(|_| F::sample_uniform(&mut rng)).collect::<Vec<_>>();
+    let expected = reference(blocks, log_n, &point);
+    let mut results = Vec::new();
+    for limit in [0, 1024] {
+        let pcs = PackedPcs::new_with_terminal_limit(log_n, 32, 100, [0x51; 32], limit).unwrap();
+        let data = states(&pcs, blocks);
+        let roots = data.iter().map(PackedData::commitment).collect::<Vec<_>>();
+        let started = Instant::now();
+        let proof = pcs.open_batch_from_fn(data, &point, b"tail-cutoff-test", source).unwrap();
+        let prove = started.elapsed().as_secs_f64();
+        assert_eq!(proof.claimed_value, expected);
+        let started = Instant::now();
+        pcs.verify_batch(&roots, &point, expected, &proof.wire, b"tail-cutoff-test").unwrap();
+        let verify = started.elapsed().as_secs_f64();
+        let mut tampered = proof.wire.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(pcs.verify_batch(&roots, &point, expected, &tampered, b"tail-cutoff-test").is_err());
+        assert!(pcs.verify_batch(&roots, &point, expected + F::one(), &proof.wire, b"tail-cutoff-test").is_err());
+        results.push(proof.wire.len());
+        println!("tail_limit={limit} blocks={blocks} log_n={log_n} proof_bytes={} prove_seconds={prove:.6} verify_seconds={verify:.6}", proof.wire.len());
+    }
+    assert!(results[1] < results[0], "early stopping did not reduce proof size: {results:?}");
+}
+
 fn source(block: usize, index: usize) -> B {
     B::from_u64(
         (index as u64)

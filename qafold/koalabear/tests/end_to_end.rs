@@ -6,13 +6,62 @@ use parcomm_qafold_koalabear_8b::{
     *,
 };
 
+#[test]
+fn legacy_config_transcript_encoding_is_unchanged() {
+    let json = r#"{"chunk_log":30,"packed_log":4,"query_rf_bits":100}"#;
+    let config: Config = serde_json::from_str(json).unwrap();
+    assert_eq!(config.terminal_log, 0);
+    assert_eq!(config.interleave_log, 0);
+    assert_eq!(serde_json::to_string(&config).unwrap(), json);
+}
+
+#[test]
+fn global_interleave_complete_flow_one_root_and_no_cross_root_binding() {
+    let (legacy, values, claims) = fixture(&[
+        Shape { rows: 67, cols: 59 }, Shape { rows: 33, cols: 29 },
+    ]);
+    for interleave_log in [2, 5, 7] {
+        let config = Config { interleave_log, ..legacy.config.clone() };
+        let parameters = Parameters::new(&legacy.layout.shapes, config).unwrap();
+        let cached = parameters.commit(values.clone()).unwrap();
+        let rebuilt = parameters.commit_recomputed(values.clone()).unwrap();
+        assert_eq!(cached.statement, rebuilt.statement);
+        let statement = cached.statement.clone();
+        assert_eq!(statement.version, 3);
+        assert_eq!(statement.roots.len(), 1);
+        let (proof, profile) = parameters.prove(cached, &claims).unwrap();
+        let (recomputed, _) = parameters.prove(rebuilt, &claims).unwrap();
+        assert_eq!(proof.to_bytes().unwrap(), recomputed.to_bytes().unwrap());
+        assert_eq!(profile.native_openings, 1);
+        assert_eq!(profile.terminal_batch_binding_seconds, 0.0);
+        assert_eq!(profile.terminal_batch_folding_seconds, 0.0);
+        assert!(proof.openings[0].proof.starts_with(b"QAINTLV1"));
+        let verifier = Parameters::new(&statement.shapes, statement.config.clone()).unwrap();
+        let verified = verifier.verify(&statement, &claims, &proof).unwrap();
+        assert_eq!(verified.authenticated_roots, 1);
+        assert_eq!(verified.native_openings, 1);
+        let mut altered = statement.clone(); altered.version = 2;
+        assert!(verifier.verify(&altered, &claims, &proof).is_err());
+        let mut altered = statement.clone(); altered.roots.push(altered.roots[0]);
+        assert!(verifier.verify(&altered, &claims, &proof).is_err());
+        let mut altered = statement.clone(); altered.roots[0][0] ^= 1;
+        assert!(verifier.verify(&altered, &claims, &proof).is_err());
+        let mut changed = proof.clone(); changed.eo.value = (changed.eo.value.field().unwrap()+F::one()).into();
+        assert!(verifier.verify(&statement, &claims, &changed).is_err());
+        let mut changed = claims.clone(); changed[0].value = (changed[0].value.field().unwrap()+F::one()).into();
+        assert!(verifier.verify(&statement, &changed, &proof).is_err());
+        assert!(legacy.verify(&statement, &claims, &proof).is_err());
+    }
+}
+
 fn fixture(shapes: &[Shape]) -> (Parameters, Vec<i16>, Vec<Claim>) {
     let parameters = Parameters::new(
         shapes,
         Config {
             chunk_log: 10,
+            interleave_log: 0,
             packed_log: 4,
-            query_rf_bits: 100,
+            terminal_log: 10, query_rf_bits: 100,
         },
     )
     .unwrap();

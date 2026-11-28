@@ -1,0 +1,10 @@
+stage=setup seconds=15.523408612
+stage=input seconds=115.848975716
+STREAM_COMMIT columns=128 rows=33554432 batch_columns=8 zero_columns=7 source_s=2.523366192 encode_s=4.579485248 hash_update_s=3.516421114 hash_finalize_tree_s=1.098375857
+stage=claims seconds=1.025556585
+stage=tbv_cross_terms seconds=0.852948085
+stage=folded_tbv seconds=3.959512755
+STREAM_OPEN opening_vector_s=1.834611709
+STREAM_OPEN freivalds_fold_s=1.761729245
+STREAM_COMMIT columns=128 rows=33554432 batch_columns=8 zero_columns=7 source_s=4.181729913 encode_s=6.912662734 hash_update_s=2.391952386 hash_finalize_tree_s=1.215767617
+STREAM_OPEN query_encode_and_authenticate_s=15.234619921

@@ -21,6 +21,9 @@ const BATCH_LANES: usize = 4;
 #[path = "packed_batch.rs"]
 mod terminal_batch;
 pub use terminal_batch::PackedBatchProof;
+#[path = "packed_interleaved.rs"]
+mod interleaved;
+pub use interleaved::{InterleavedPcs, InterleavedData, InterleavedProof};
 
 const MAGIC: &[u8; 8] = b"QAKOAPK1";
 const MAX_PROOF_BYTES: usize = 256 * 1024 * 1024;
@@ -142,6 +145,13 @@ impl PackedPcs {
         security_bits: usize,
         seed: [u8; 32],
     ) -> Result<Self, Error> {
+        Self::new_with_terminal_limit(log_n, columns, security_bits, seed, 0)
+    }
+
+    pub fn new_with_terminal_limit(
+        log_n: usize, columns: usize, security_bits: usize, seed: [u8; 32],
+        terminal_message_limit: usize,
+    ) -> Result<Self, Error> {
         if !(4..=30).contains(&log_n) {
             return Err(Error::InvalidNumberOfVariables);
         }
@@ -152,6 +162,7 @@ impl PackedPcs {
             2,
             security_bits,
         )?;
+        let pc = pc.with_terminal_message_limit(terminal_message_limit)?;
         let (pp, setup) = pc.setup(&mut StdRng::from_seed(seed))?;
         pc.validate_setup_commitments(&pp, &setup)?;
         Ok(Self {

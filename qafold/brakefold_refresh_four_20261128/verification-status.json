@@ -1,0 +1,8 @@
+{
+  "status": "verified",
+  "cases": 4,
+  "runs_per_case": 1,
+  "proofs_and_commitments_match_previous": true,
+  "archive_sha256": "c1421660a49035ca96df7fd410a5e2c288f05f70ab94fa0b02eb0a914aa32950",
+  "root_logs_updated": true
+}

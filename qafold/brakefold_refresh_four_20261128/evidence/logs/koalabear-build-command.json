@@ -1,0 +1,18 @@
+[
+  "cargo",
+  "+1.95",
+  "--config",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/cargo-vendor.toml",
+  "build",
+  "--release",
+  "--offline",
+  "--locked",
+  "--manifest-path",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/koalabear/Cargo.toml",
+  "--features",
+  "encoding-profile",
+  "--bin",
+  "parcomm-qafold-koalabear-8b",
+  "--example",
+  "qa_encoding"
+]

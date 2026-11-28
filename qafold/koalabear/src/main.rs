@@ -46,7 +46,7 @@ fn run() -> Result<()> {
     let command = args.get(1).map(String::as_str).unwrap_or("help");
     if command == "help" || command == "--help" {
         println!(
-            "parcomm-qafold demo --output DIR [--threads N] [--chunk-log 10..30] [--packed-log 1..6]\nparcomm-qafold prove --description JSON --input signed-i16-bva-or-- --output DIR [--threads N] [--chunk-log N] [--packed-log N] [--cache-mode cached|recompute]\nparcomm-qafold verify --output DIR [--threads 1]\nPublic shape/point/value protocol; KoalaBear/KoalaBear^4; signed-i16 only. Output must be a new directory for proving."
+            "parcomm-qafold demo --output DIR [--threads N] [--interleave-log 1..7 (default 7); 0 selects legacy --chunk-log 10..30] [--packed-log 1..6] [--terminal-log 0..16]\nparcomm-qafold prove --description JSON --input signed-i16-bva-or-- --output DIR [--threads N] [--interleave-log N] [--chunk-log N (legacy only)] [--packed-log N] [--terminal-log N] [--cache-mode cached|recompute|full-recompute]\nparcomm-qafold verify --output DIR [--threads 1]\nPublic shape/point/value protocol; KoalaBear/KoalaBear^4; signed-i16 only. Output must be a new directory for proving."
         );
         return Ok(());
     }
@@ -57,7 +57,9 @@ fn run() -> Result<()> {
         "--output",
         "--threads",
         "--chunk-log",
+        "--interleave-log",
         "--packed-log",
+        "--terminal-log",
         "--description",
         "--input",
         "--cache-mode",
@@ -104,8 +106,10 @@ fn run() -> Result<()> {
     }
     let config = Config {
         chunk_log: number(&args, "--chunk-log", 30)?,
+        interleave_log: number(&args, "--interleave-log", 7)?,
         packed_log: number(&args, "--packed-log", 4)?,
         query_rf_bits: 100,
+        terminal_log: number(&args, "--terminal-log", 10)?,
     };
     let shapes = if command == "demo" {
         vec![
@@ -184,7 +188,8 @@ fn run() -> Result<()> {
     let committed = match cache_mode.as_str() {
         "cached" => parameters.commit(values)?,
         "recompute" => parameters.commit_recomputed(values)?,
-        _ => return Err("--cache-mode must be cached or recompute".into()),
+        "full-recompute" => parameters.commit_full_recomputed(values)?,
+        _ => return Err("--cache-mode must be cached, recompute or full-recompute".into()),
     };
     let commit_seconds = start.elapsed().as_secs_f64();
     println!(
@@ -222,7 +227,7 @@ fn run() -> Result<()> {
     let decoded = Proof::from_bytes(&wire)?;
     let verifier = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
     let verification = verifier.install(|| parameters.verify(&statement, &claims, &decoded))?;
-    let record = json!({"verified":true,"scope":"public-metadata ParComm complete flow","field":"KoalaBear/KoalaBear^4","prover_threads":threads,"verifier_threads":1,"setup_seconds":setup_seconds,"input_seconds":input_seconds,"claim_generation_seconds":claims_seconds,"cache_mode":cache_mode,"commit_seconds":commit_seconds,"opening_with_serialization_seconds":opening_seconds,"total_prover_seconds":commit_seconds+opening_seconds,"verify_decode_seconds":start.elapsed().as_secs_f64(),"workflow_wall_seconds":workflow_start.elapsed().as_secs_f64(),"input_stream_blake2s":if command=="prove" {Some(format!("{:x}",input_hash.finalize()))} else {None},"proof_bytes":wire.len(),"root_bytes":32*statement.roots.len(),"public_commitment_json_bytes":serde_json::to_vec(&statement)?.len(),"proof_blake2s":format!("{:x?}",digest(&wire)),"prover_profile":profile,"verifier_profile":verification,"matrix_count":shapes.len(),"bucket_count":parameters.layout.buckets.len(),"active_entries":parameters.layout.active,"logical_entries":parameters.layout.logical});
+    let record = json!({"verified":true,"scope":"public-metadata ParComm complete flow","field":"KoalaBear/KoalaBear^4","prover_threads":threads,"verifier_threads":1,"setup_seconds":setup_seconds,"input_seconds":input_seconds,"claim_generation_seconds":claims_seconds,"cache_mode":cache_mode,"commit_seconds":commit_seconds,"opening_with_serialization_seconds":opening_seconds,"total_prover_seconds":commit_seconds+opening_seconds,"verify_decode_seconds":start.elapsed().as_secs_f64(),"workflow_wall_seconds":workflow_start.elapsed().as_secs_f64(),"input_stream_blake2s":if command=="prove" {Some(format!("{:x}",input_hash.finalize()))} else {None},"proof_bytes":wire.len(),"root_bytes":32*statement.roots.len(),"pcs_layout":if statement.version == 3 { "whole-matrix-interleaved" } else { "legacy-chunked" },"interleave_columns":parameters.interleave_columns(),"public_commitment_json_bytes":serde_json::to_vec(&statement)?.len(),"proof_blake2s":format!("{:x?}",digest(&wire)),"prover_profile":profile,"verifier_profile":verification,"matrix_count":shapes.len(),"bucket_count":parameters.layout.buckets.len(),"active_entries":parameters.layout.active,"logical_entries":parameters.layout.logical});
     write_json(output.join("result.json"), &record)?;
     println!("{record}");
     Ok(())

@@ -40,6 +40,18 @@ mod encoding_profile;
 pub use encoding_profile::QaEncodeProfile;
 use encoding_profile::{EncodeRecorder, EncodeStage};
 
+#[path = "qafold_short_rows.rs"]
+mod rows;
+pub(crate) use rows::mobius_rows;
+
+// Limit recursive iterator splitting independently of the cache-tile size.
+// A bounded number of contiguous jobs retains work stealing without rebuilding
+// very small leaf jobs for each of the 128 streamed columns. Allow enough
+// slack for worker counts that are not powers of two (including 6 and 48).
+#[cfg(feature = "parallel")]
+pub(crate) fn parallel_grain(items: usize) -> usize {
+    (items / rayon::current_num_threads().saturating_mul(16)).max(1)
+}
 fn qafold_short_index_for_level_with_recursive_index<B: ShortBaseField>(
     level: usize,
     levels: usize,
@@ -85,6 +97,14 @@ pub struct PreparedEncodingMultipliers<F> {
     pub(crate) field: core::marker::PhantomData<F>,
 }
 
+// Content-based fast path: linear transforms preserve the all-zero vector.
+pub(crate) fn is_zero_slice<F: ShortFieldElement>(values: &[F]) -> bool {
+    #[cfg(feature = "parallel")]
+    { values.par_iter().all(|value| *value == F::zero()) }
+    #[cfg(not(feature = "parallel"))]
+    { values.iter().all(|value| *value == F::zero()) }
+}
+
 /// Operations required by the QA WHT and pointwise products.
 pub trait ShortFieldElement:
     Copy
@@ -115,6 +135,16 @@ pub trait ShortFieldElement:
         for (left, right) in left.iter_mut().zip(right) { *left *= *right; }
     }
 
+    /// Row-major pointwise multiplication, broadcasting one alpha over a row.
+    fn mul_assign_rows(left: &mut [Self], alpha: &[Self], columns: usize,
+        _prepared: Option<&PreparedEncodingMultipliers<Self>>, _offset: usize) {
+        assert!(columns > 0);
+        assert_eq!(left.len(), alpha.len() * columns);
+        for (row, &scalar) in left.chunks_exact_mut(columns).zip(alpha) {
+            for value in row { *value *= scalar; }
+        }
+    }
+
     /// Optional public-parameter preparation; never hashes prepared words.
     fn prepare_encoding_multipliers(_values: &[Self]) -> Option<PreparedEncodingMultipliers<Self>> {
         None
@@ -126,6 +156,31 @@ pub trait ShortFieldElement:
         _offset: usize,
     ) {
         Self::mul_assign_slice(left, right);
+    }
+
+    /// Canonical elementwise subtraction, used by Boolean-to-monomial tiles.
+    #[inline]
+    fn sub_assign_slice(output: &mut [Self], input: &[Self]) {
+        assert_eq!(output.len(), input.len());
+        for (output, &input) in output.iter_mut().zip(input) { *output -= input; }
+    }
+
+    /// Two consecutive dimensions, retaining canonical intermediates. Backends
+    /// can keep all four SIMD inputs in registers between the two rounds.
+    #[inline]
+    fn transform4_slices<const MOBIUS: bool>(parts: [&mut [Self]; 4]) {
+        let [lower0, lower1, upper0, upper1] = parts;
+        if MOBIUS {
+            Self::sub_assign_slice(lower1, lower0);
+            Self::sub_assign_slice(upper1, upper0);
+            Self::sub_assign_slice(upper0, lower0);
+            Self::sub_assign_slice(upper1, lower1);
+        } else {
+            Self::butterfly_slice(lower0, lower1);
+            Self::butterfly_slice(upper0, upper1);
+            Self::butterfly_slice(lower0, upper0);
+            Self::butterfly_slice(lower1, upper1);
+        }
     }
 
     /// Applies `(a, b) -> (a + b, a - b)` to equally sized, disjoint slices.
@@ -310,6 +365,15 @@ pub trait ShortExtensionField<B: ShortBaseField>: ShortFieldElement {
 
     /// Multiplies by a scalar from the base field.
     fn mul_base(self, scalar: B) -> Self;
+
+    /// Adds a base-field column multiplied by an extension scalar.
+    /// Backends with identical base/extension representations may use a SIMD kernel.
+    fn mul_add_base_slice(output: &mut [Self], input: &[B], scalar: Self) {
+        assert_eq!(output.len(), input.len());
+        for (target, &value) in output.iter_mut().zip(input) {
+            *target += scalar.mul_base(value);
+        }
+    }
 
     /// Returns the multiplicative inverse, or `None` for zero.
     fn try_inverse(self) -> Option<Self>;
@@ -960,6 +1024,56 @@ impl<B: ShortBaseField> ShortQaCode<B> {
     /// Encodes a base-field message stored in the first codeword block.
     pub fn encode_base_in_place(&self, output: &mut [B]) -> Result<(), Error> {
         self.encode_base_in_place_recorded(output, &mut EncodeRecorder::<false>::default())
+    }
+
+    /// A streamed caller owns one column, so parallelize within its codeword.
+    /// Dense callers retain the existing outer-column schedule.
+    pub(crate) fn encode_base_column_parallel(&self, output: &mut [B]) -> Result<(), Error> {
+        self.encode_base_column_parallel_recorded(output, &mut EncodeRecorder::<false>::default())
+    }
+
+    /// Encoding-only elapsed timing for the streamed-column schedule.
+    #[cfg(feature = "profile-encoding")]
+    pub fn encode_base_column_parallel_profiled(&self, output: &mut [B]) -> Result<QaEncodeProfile, Error> {
+        let started = std::time::Instant::now();
+        let mut recorder = EncodeRecorder::<true>::default();
+        self.encode_base_column_parallel_recorded(output, &mut recorder)?;
+        let mut profile = recorder.into_profile();
+        profile.total = started.elapsed();
+        Ok(profile)
+    }
+
+    fn encode_base_column_parallel_recorded<const PROFILE: bool>(
+        &self, output: &mut [B], recorder: &mut EncodeRecorder<PROFILE>,
+    ) -> Result<(), Error> {
+        if output.len() != self.codeword_len()? {
+            return Err(Error::EncodingError);
+        }
+        #[cfg(feature = "parallel")]
+        if self.systematic_first && self.index == 2 && self.message_len >= 4 * WHT_TILE {
+            let (message, spectrum) = output.split_at_mut(self.message_len);
+            recorder.measure(EncodeStage::CopyWht, message.len(), || {
+            spectrum.par_chunks_mut(WHT_TILE).zip(message.par_chunks(WHT_TILE))
+                .for_each(|(target, source)| {
+                    target.copy_from_slice(source);
+                    short_wht_tile(target);
+                });
+            short_wht_finish_high_parallel(spectrum);
+            });
+            recorder.measure(EncodeStage::MultiplyWht, spectrum.len(), || {
+            spectrum.par_chunks_mut(WHT_TILE).zip(self.alphas[1].par_chunks(WHT_TILE))
+                .enumerate().for_each(|(tile, (values, alpha))| {
+                    match &self.prepared_parity {
+                        Some(prepared) => B::mul_assign_prepared_slice(values, alpha, prepared, tile * WHT_TILE),
+                        None => B::mul_assign_slice(values, alpha),
+                    }
+                    short_wht_tile(values);
+                });
+            short_wht_finish_high_parallel(spectrum);
+            });
+            return Ok(());
+        }
+        self.encode_base_in_place_recorded(output, recorder)
     }
 
     fn encode_base_in_place_recorded<const PROFILE: bool>(
@@ -1639,6 +1753,7 @@ pub struct ShortQaFold<B: ShortBaseField> {
     recursive_index: usize,
     codes: Vec<ShortQaCode<B>>,
     generator_digest: [u8; 32],
+    terminal_message_limit: usize,
 }
 
 impl<B: ShortBaseField> ShortQaFold<B> {
@@ -1669,6 +1784,20 @@ impl<B: ShortBaseField> ShortQaFold<B> {
         recursive_index: usize,
         seed: [u8; 32],
     ) -> Result<Self, Error> {
+        Self::new_with_terminal_message_limit(witness_size, extension_columns, top_index,
+            recursive_index, seed, 0)
+    }
+
+    /// Stop at a small message and use the existing direct terminal verifier.
+    /// Zero preserves the historical sequence. The sequence digest binds this choice.
+    pub fn new_with_terminal_message_limit(
+        witness_size: usize, extension_columns: usize, top_index: usize,
+        recursive_index: usize, seed: [u8; 32], terminal_message_limit: usize,
+    ) -> Result<Self, Error> {
+        if terminal_message_limit > 65536
+            || (terminal_message_limit != 0 && !terminal_message_limit.is_power_of_two()) {
+            return Err(Error::EncodingError);
+        }
         if witness_size == 0
             || !witness_size.is_power_of_two()
             || extension_columns <= 1
@@ -1688,7 +1817,7 @@ impl<B: ShortBaseField> ShortQaFold<B> {
         let mut descending = Vec::new();
         loop {
             descending.push(message_len);
-            if message_len < extension_columns {
+            if message_len < extension_columns || message_len <= terminal_message_limit {
                 break;
             }
             if message_len % extension_columns != 0 {
@@ -1723,8 +1852,11 @@ impl<B: ShortBaseField> ShortQaFold<B> {
             recursive_index,
             codes,
             generator_digest,
+            terminal_message_limit,
         })
     }
+
+    pub fn terminal_message_limit(&self) -> usize { self.terminal_message_limit }
 
     /// Returns the base-field witness size.
     pub fn witness_size(&self) -> usize {
@@ -1910,19 +2042,15 @@ pub fn short_wht_in_place<F: ShortFieldElement>(values: &mut [F]) -> Result<(), 
     #[cfg(feature = "parallel")]
     if values.len() >= 2 * WHT_TILE {
         values.par_chunks_mut(WHT_TILE).for_each(short_wht_tile);
-        let mut half = WHT_TILE;
-        while half < values.len() {
-            values.par_chunks_mut(2 * half).for_each(|block| {
-                let (left, right) = block.split_at_mut(half);
-                left.par_chunks_mut(WHT_TILE)
-                    .zip(right.par_chunks_mut(WHT_TILE))
-                    .for_each(|(left, right)| F::butterfly_slice(left, right));
-            });
-            half *= 2;
-        }
+        short_wht_finish_high_parallel(values);
         return Ok(());
     }
     short_wht_blocked_in_place(values)
+}
+
+#[cfg(feature = "parallel")]
+fn short_wht_finish_high_parallel<F: ShortFieldElement>(values: &mut [F]) {
+    rows::finish_wht_high(values);
 }
 
 const WHT_TILE: usize = 1 << 12;

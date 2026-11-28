@@ -8,7 +8,7 @@ use crate::{
 };
 use bincode::Options;
 use mikros_qafold::{
-    packed_koalabear::{PackedCommitWorkspace, PackedData, PackedPcs},
+    packed_koalabear::{PackedCommitWorkspace, PackedData, PackedPcs, InterleavedPcs, InterleavedData},
     qafold_short_pc::ShortQaFoldCommitment,
 };
 use rayon::prelude::*;
@@ -18,15 +18,24 @@ use std::time::Instant;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     pub chunk_log: usize,
+    /// 0 reads historical chunked commitments; 1..=7 selects one global root.
+    #[serde(default, skip_serializing_if = "legacy_terminal")]
+    pub interleave_log: usize,
     pub packed_log: usize,
     pub query_rf_bits: usize,
+    /// Zero selects the legacy tail. Missing fields in old JSON preserve that profile.
+    #[serde(default, skip_serializing_if = "legacy_terminal")]
+    pub terminal_log: usize,
 }
+fn legacy_terminal(value: &usize) -> bool { *value == 0 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             chunk_log: 30,
+            interleave_log: 7,
             packed_log: 4,
             query_rf_bits: 100,
+            terminal_log: 10,
         }
     }
 }
@@ -41,13 +50,15 @@ pub struct Commitment {
 pub struct Parameters {
     pub layout: Layout,
     pub config: Config,
-    pcs: PackedPcs,
+    pcs: Option<PackedPcs>,
+    interleaved: Option<InterleavedPcs>,
     pub block_len: usize,
 }
 pub struct Committed {
     pub statement: Commitment,
     values: Vec<i16>,
     states: Vec<PackedData>,
+    interleaved: Option<InterleavedData>,
 }
 impl Committed {
     pub fn values(&self) -> &[i16] {
@@ -111,38 +122,49 @@ impl Parameters {
         check(
             (10..=30).contains(&config.chunk_log)
                 && (1..=6).contains(&config.packed_log)
-                && (32..=120).contains(&config.query_rf_bits),
+                && (32..=120).contains(&config.query_rf_bits)
+                && config.terminal_log <= 16
+                && config.interleave_log <= 7,
             "invalid ParComm config",
         )?;
         let layout = Layout::new(shapes)?;
+        let limit = if config.terminal_log == 0 { 0 } else { 1usize << config.terminal_log };
+        if config.interleave_log != 0 {
+            let pcs = InterleavedPcs::new(layout.logical.ilog2() as usize,
+                1usize << config.interleave_log, config.query_rf_bits, [0x51;32], limit)?;
+            return Ok(Self { block_len: layout.logical, layout, config,
+                pcs: None, interleaved: Some(pcs) });
+        }
         let chunk_log = config.chunk_log.min(layout.logical.ilog2() as usize);
         let block_len = 1usize << chunk_log;
-        check(
-            layout.logical / block_len <= 128,
-            "at most 128 PCS blocks are supported",
-        )?;
-        let pcs = PackedPcs::new(chunk_log, 32, config.query_rf_bits, [0x51; 32])?;
-        Ok(Self {
-            layout,
-            config,
-            pcs,
-            block_len,
-        })
+        check(layout.logical / block_len <= 128, "at most 128 legacy PCS blocks are supported")?;
+        let pcs = PackedPcs::new_with_terminal_limit(chunk_log, 32, config.query_rf_bits, [0x51;32], limit)?;
+        Ok(Self { layout, config, pcs: Some(pcs), interleaved: None, block_len })
+    }
+    fn parameter_digest(&self) -> [u8;32] {
+        if let Some(pcs) = &self.interleaved { pcs.parameter_digest() }
+        else { self.pcs.as_ref().unwrap().parameter_digest() }
+    }
+    pub fn interleave_columns(&self) -> usize {
+        self.interleaved.as_ref().map_or(0, InterleavedPcs::columns)
     }
     pub fn commit(&self, values: Vec<i16>) -> Result<Committed> {
         self.layout.validate_values(&values)?;
         self.commit_unchecked(values)
     }
     fn commit_unchecked(&self, values: Vec<i16>) -> Result<Committed> {
+        if self.interleaved.is_some() {
+            return self.commit_interleaved(values, false);
+        }
         let mut states = Vec::new();
         let mut roots = Vec::new();
         for block in 0..self.layout.logical / self.block_len {
             let block_start = Instant::now();
             let source = |index| small(values.get(block * self.block_len + index).copied().unwrap_or(0));
             let state = if self.layout.logical > self.block_len {
-                self.pcs.commit_from_fn(source)?
+                self.pcs.as_ref().unwrap().commit_from_fn(source)?
             } else {
-                self.pcs.commit((0..self.block_len).into_par_iter().map(source).collect())?
+                self.pcs.as_ref().unwrap().commit((0..self.block_len).into_par_iter().map(source).collect())?
             };
             roots.push(state.commitment().root);
             states.push(state);
@@ -155,18 +177,39 @@ impl Parameters {
             version: 2,
             config: self.config.clone(),
             shapes: self.layout.shapes.clone(),
-            parameter_digest: self.pcs.parameter_digest(),
+            parameter_digest: self.parameter_digest(),
             roots,
         };
         Ok(Committed {
             statement,
             values,
-            states,
+            states, interleaved: None,
         })
+    }
+    fn commit_interleaved(&self, values: Vec<i16>, full_recompute: bool) -> Result<Committed> {
+        let pcs = self.interleaved.as_ref().ok_or("full-recompute requires an interleaved commitment")?;
+        let source = |index| small(values.get(index).copied().unwrap_or(0));
+        let data = if full_recompute { pcs.commit_full_recomputed_from_fn(source)? }
+            else { pcs.commit_from_fn(source)? };
+        let statement = Commitment { version: 3, config: self.config.clone(),
+            shapes: self.layout.shapes.clone(), parameter_digest: self.parameter_digest(),
+            roots: vec![data.commitment().root] };
+        Ok(Committed { statement, values, states: Vec::new(), interleaved: Some(data) })
+    }
+    /// Cache the whole row-major matrix during each encoding, then release it.
+    /// Opening reconstructs it again; no codeword/tree is retained across phases.
+    pub fn commit_full_recomputed(&self, values: Vec<i16>) -> Result<Committed> {
+        self.layout.validate_values(&values)?;
+        self.commit_interleaved(values, true)
     }
     /// Keep roots and compact input only. All later reconstruction is online proving.
     pub fn commit_recomputed(&self, values: Vec<i16>) -> Result<Committed> {
         self.layout.validate_values(&values)?;
+        if self.interleaved.is_some() {
+            let mut committed = self.commit_unchecked(values)?;
+            committed.interleaved.as_mut().unwrap().discard_tree();
+            return Ok(committed);
+        }
         if self.layout.logical <= self.block_len { return self.commit_unchecked(values); }
         let mut roots = Vec::new();
         let mut zero_root = None;
@@ -175,7 +218,7 @@ impl Parameters {
             if block * self.block_len >= values.len() {
                 if let Some(root) = zero_root { roots.push(root); continue; }
             }
-            let state = self.pcs.commit_from_fn_reusing(|index|
+            let state = self.pcs.as_ref().unwrap().commit_from_fn_reusing(|index|
                 small(values.get(block * self.block_len + index).copied().unwrap_or(0)), &mut workspace)?;
             let root = state.commitment().root;
             if block * self.block_len >= values.len() { zero_root = Some(root); }
@@ -186,15 +229,15 @@ impl Parameters {
         drop(workspace);
         Ok(Committed { statement: Commitment {
             version: 2, config: self.config.clone(), shapes: self.layout.shapes.clone(),
-            parameter_digest: self.pcs.parameter_digest(), roots,
-        }, values, states: Vec::new() })
+            parameter_digest: self.parameter_digest(), roots,
+        }, values, states: Vec::new(), interleaved: None })
     }
     fn transcript(&self, statement: &Commitment, claims: &[Claim]) -> Result<Transcript> {
         check(
-            statement.version == 2
+            statement.version == if self.interleaved.is_some() { 3 } else { 2 }
                 && statement.config == self.config
                 && statement.shapes == self.layout.shapes
-                && statement.parameter_digest == self.pcs.parameter_digest()
+                && statement.parameter_digest == self.parameter_digest()
                 && statement.roots.len() == self.layout.logical / self.block_len,
             "commitment/parameter mismatch",
         )?;
@@ -223,13 +266,19 @@ impl Parameters {
         let start = Instant::now();
         let context = opening_context(transcript.state(), 0);
         let native_values = committed.values;
-        let (actual, wire, timings, folding_ms, binding_ms) = if committed.statement.roots.len() > 1 {
+        let (actual, wire, timings, folding_ms, binding_ms) = if let Some(pcs) = &self.interleaved {
+            let data = committed.interleaved.ok_or("missing interleaved prover state")?;
+            let opened = pcs.open_from_fn(data, &terminal.point_msb, &context,
+                |index| small(native_values.get(index).copied().unwrap_or(0)))?;
+            let wire = opened.to_bytes()?;
+            (opened.claimed_value, wire, opened.timings, 0.0, 0.0)
+        } else if committed.statement.roots.len() > 1 {
             let source = |block, index| small(native_values.get(block * self.block_len + index).copied().unwrap_or(0));
             let opened = if committed.states.is_empty() {
                 let roots = committed.statement.roots.iter().map(|&root| ShortQaFoldCommitment { root }).collect();
-                self.pcs.open_batch_recomputed_from_fn(roots, &terminal.point_msb, &context, source)?
+                self.pcs.as_ref().unwrap().open_batch_recomputed_from_fn(roots, &terminal.point_msb, &context, source)?
             } else {
-                self.pcs.open_batch_from_fn(committed.states, &terminal.point_msb, &context, source)?
+                self.pcs.as_ref().unwrap().open_batch_from_fn(committed.states, &terminal.point_msb, &context, source)?
             };
             let wire = opened.to_bytes()?;
             (
@@ -241,7 +290,7 @@ impl Parameters {
             )
         } else {
             drop(native_values);
-            let opened = self.pcs.open(
+            let opened = self.pcs.as_ref().unwrap().open(
                 committed.states.into_iter().next().unwrap(),
                 &terminal.point_msb,
                 &context,
@@ -297,8 +346,10 @@ impl Parameters {
             .iter()
             .map(|&root| ShortQaFoldCommitment { root })
             .collect::<Vec<_>>();
-        if roots.len() > 1 {
-            self.pcs.verify_batch(
+        if let Some(pcs) = &self.interleaved {
+            pcs.verify(&roots[0], &terminal.point_msb, actual, &opening.proof, &context)?;
+        } else if roots.len() > 1 {
+            self.pcs.as_ref().unwrap().verify_batch(
                 &roots,
                 &terminal.point_msb,
                 actual,
@@ -306,7 +357,7 @@ impl Parameters {
                 &context,
             )?;
         } else {
-            self.pcs.verify(
+            self.pcs.as_ref().unwrap().verify(
                 &roots[0],
                 &terminal.point_msb,
                 actual,

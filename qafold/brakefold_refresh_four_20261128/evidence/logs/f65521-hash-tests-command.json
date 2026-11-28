@@ -1,0 +1,13 @@
+[
+  "cargo",
+  "+1.95",
+  "--config",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/cargo-vendor.toml",
+  "test",
+  "--release",
+  "--offline",
+  "--locked",
+  "--manifest-path",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/f65521/vendor/blake2s_simd/Cargo.toml",
+  "--lib"
+]

@@ -25,6 +25,9 @@ const DIGEST_BYTES: usize = 32;
 const PROOF_MAGIC: &[u8; 8] = b"QFSHORT2";
 #[path = "qafold_short_batch.rs"]
 mod batch;
+#[path = "qafold_short_stream.rs"]
+mod stream;
+pub use stream::ShortQaStreamedCache;
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"brakefold/qafold-short-pcs/v2";
 const LEAF_BASE_DOMAIN: &[u8] = b"qafold-short/base-row/v1";
@@ -334,6 +337,7 @@ pub struct ShortQaFoldPC<B: ShortBaseField> {
     pub recursive_index: usize,
     /// Target soundness in bits.
     pub security_bits: usize,
+    terminal_message_limit: usize,
     _marker: PhantomData<B>,
 }
 
@@ -393,8 +397,17 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             index,
             recursive_index,
             security_bits,
+            terminal_message_limit: 0,
             _marker: PhantomData,
         })
+    }
+
+    pub fn with_terminal_message_limit(mut self, limit: usize) -> Result<Self, Error> {
+        if limit > 65536 || (limit != 0 && !limit.is_power_of_two()) {
+            return Err(Error::InvalidParameters("terminal message limit".into()));
+        }
+        self.terminal_message_limit = limit;
+        Ok(self)
     }
 
     /// Samples the QA sequence and commits its fixed base-field setup matrices.
@@ -404,12 +417,13 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
     ) -> Result<(ShortQaFoldParameters<B>, ShortQaFoldSetupCommitments<B>), Error> {
         let mut seed = [0u8; DIGEST_BYTES];
         rng.fill_bytes(&mut seed);
-        let sequence = ShortQaFold::new_with_recursive_index(
+        let sequence = ShortQaFold::new_with_terminal_message_limit(
             self.n_witness,
             self.extension_columns,
             self.index,
             self.recursive_index,
             seed,
+            self.terminal_message_limit,
         )?;
         let derived_parameters = setup::sample_short_derived_parameters(&sequence, rng)?;
         let setup_commitments =
@@ -627,7 +641,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let next_code = top_level
             .checked_sub(1)
             .and_then(|level| pp.sequence.codes().get(level));
-        let (top_round, mut terminal_vector, top_reduction, mut prepared_round) =
+        let (top_round, terminal_vector, top_reduction, prepared_round) =
             prove_base_round::<B>(
                 top_code,
                 next_code,
@@ -642,6 +656,21 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
                 claimed_value,
                 &mut transcript,
             )?;
+        self.finish_opening(pp, claimed_value, transcript, top_round, terminal_vector,
+            top_reduction, prepared_round)
+    }
+
+    // Dense and column-streamed provers share every recursive and generator check.
+    fn finish_opening(
+        &self, pp: &ShortQaFoldParameters<B>, claimed_value: B::Extension,
+        mut transcript: ShortTranscriptWriter<B>, top_round: ShortQaBaseRound<B>,
+        mut terminal_vector: Option<Vec<B::Extension>>, top_reduction: VerifiedRound<B::Extension>,
+        mut prepared_round: Option<PreparedExtensionRound<B>>,
+    ) -> Result<(B::Extension, ShortQaFoldOpeningProof<B>, ShortQaFoldVerificationReduction<B::Extension>), Error> {
+        let levels = pp.sequence.codes().len();
+        let top_level = levels.saturating_sub(1);
+        let top_code = pp.sequence.top_code()?;
+        let proximity_rf_layers = pp.sequence.proximity_rf_layers();
         let mut pending_h_claims = Vec::with_capacity(top_level);
         if top_level == 0 {
             if top_code.evaluate_generator_mle_extension(
@@ -2245,6 +2274,7 @@ fn validate_parameters<B: ShortBaseField>(
     if pp.sequence.witness_size() != pc.n_witness
         || pp.sequence.extension_columns() != pc.extension_columns
         || pp.sequence.recursive_index() != pc.recursive_index
+        || pp.sequence.terminal_message_limit() != pc.terminal_message_limit
         || top.index() != pc.index
         || pp.security_bits != pc.security_bits
         || pp.parameter_digest != pp.validated_parameter_digest
@@ -2300,6 +2330,10 @@ fn parameter_digest<B: ShortBaseField>(
         b"generator-sequence",
         &sequence.generator_digest(),
     );
+    if sequence.terminal_message_limit() != 0 {
+        absorb_framed(&mut hasher, b"terminal-message-limit",
+            &(sequence.terminal_message_limit() as u64).to_le_bytes());
+    }
     // Preserve both historical mixed-four and explicit all-two transcript encodings.
     if sequence.recursive_index() != 4 {
         absorb_framed(
@@ -2436,6 +2470,17 @@ where
 
 fn hash_encoded_rows_reusing<T: Sync, W>(
     entries: &[T], n_rows: usize, n_cols: usize, element_bytes: usize,
+    domain: &[u8], write: W, output: Vec<[u8; DIGEST_BYTES]>,
+) -> Result<Vec<[u8; DIGEST_BYTES]>, Error>
+where W: Fn(&T, &mut [u8]) -> Result<(), Error> + Sync,
+{
+    hash_encoded_rows_ordered::<T, W, false>(
+        entries, n_rows, n_cols, element_bytes, domain, write, output)
+}
+
+// Layout changes only the source address, never the canonical leaf bytes.
+fn hash_encoded_rows_ordered<T: Sync, W, const ROW_MAJOR: bool>(
+    entries: &[T], n_rows: usize, n_cols: usize, element_bytes: usize,
     domain: &[u8], write: W, mut output: Vec<[u8; DIGEST_BYTES]>,
 ) -> Result<Vec<[u8; DIGEST_BYTES]>, Error>
 where W: Fn(&T, &mut [u8]) -> Result<(), Error> + Sync,
@@ -2454,12 +2499,14 @@ where W: Fn(&T, &mut [u8]) -> Result<(), Error> + Sync,
     let message_bytes = prefix.len().checked_add(row_bytes).ok_or(Error::EncodingError)?;
     output.resize(n_rows, [0u8; DIGEST_BYTES]);
     // Eight independent BLAKE2s messages use AVX2; do not change the hash or framing.
-    let hash_tile = |(tile, output): (usize, &mut [[u8; DIGEST_BYTES]])| -> Result<(), Error> {
-        let mut buffer = vec![0; message_bytes * output.len()];
+    let hash_tile = |scratch: &mut Vec<u8>, (tile, output): (usize, &mut [[u8; DIGEST_BYTES]])| -> Result<(), Error> {
+        let buffer = &mut scratch[..message_bytes * output.len()];
         for (lane, message) in buffer.chunks_exact_mut(message_bytes).enumerate() {
             message[..prefix.len()].copy_from_slice(&prefix);
             for (column, bytes) in message[prefix.len()..].chunks_exact_mut(element_bytes).enumerate() {
-                write(&entries[column * n_rows + tile * HASH_TILE + lane], bytes)?;
+                let row = tile * HASH_TILE + lane;
+                let index = if ROW_MAJOR { row * n_cols + column } else { column * n_rows + row };
+                write(&entries[index], bytes)?;
             }
         }
         hash_messages(&buffer, message_bytes, output);
@@ -2467,10 +2514,12 @@ where W: Fn(&T, &mut [u8]) -> Result<(), Error> + Sync,
     };
     #[cfg(feature = "parallel")]
     if n_rows >= 4096 {
-        output.par_chunks_mut(HASH_TILE).enumerate().try_for_each(hash_tile)?;
+        output.par_chunks_mut(HASH_TILE).enumerate()
+            .try_for_each_init(|| vec![0; message_bytes * HASH_TILE], hash_tile)?;
         return Ok(output);
     }
-    output.chunks_mut(HASH_TILE).enumerate().try_for_each(hash_tile)?;
+    let mut scratch = vec![0; message_bytes * HASH_TILE];
+    output.chunks_mut(HASH_TILE).enumerate().try_for_each(|tile| hash_tile(&mut scratch, tile))?;
     Ok(output)
 }
 
@@ -2484,9 +2533,14 @@ fn append_hash_frame(output: &mut Vec<u8>, label: &[u8], bytes: &[u8]) {
 fn hash_messages(buffer: &[u8], message_bytes: usize, output: &mut [[u8; DIGEST_BYTES]]) {
     use blake2s_simd::{Params, many::{HashManyJob, hash_many}};
     let parameters = Params::new();
-    let mut jobs = buffer.chunks_exact(message_bytes)
-        .map(|message| HashManyJob::new(&parameters, message)).collect::<Vec<_>>();
-    hash_many(&mut jobs);
+    debug_assert!(output.len() <= HASH_TILE);
+    // Bounded stack jobs avoid a heap allocation per tile at every tree level.
+    let mut jobs: [_; HASH_TILE] = core::array::from_fn(|row| {
+        let input = if row < output.len() { &buffer[row * message_bytes..(row + 1) * message_bytes] }
+            else { &[] };
+        HashManyJob::new(&parameters, input)
+    });
+    hash_many(&mut jobs[..output.len()]);
     for (output, job) in output.iter_mut().zip(jobs) {
         output.copy_from_slice(job.to_hash().as_bytes());
     }
@@ -2496,8 +2550,8 @@ fn hash_parent_level_reusing(children: &[[u8; DIGEST_BYTES]], mut output: Vec<[u
     append_hash_frame(&mut prefix, b"domain", INNER_DOMAIN);
     let message_bytes = prefix.len() + 2 * DIGEST_BYTES;
     output.resize(children.len() / 2, [0u8; DIGEST_BYTES]);
-    let hash_tile = |(tile, output): (usize, &mut [[u8; DIGEST_BYTES]])| {
-        let mut buffer = vec![0; message_bytes * output.len()];
+    let hash_tile = |scratch: &mut Vec<u8>, (tile, output): (usize, &mut [[u8; DIGEST_BYTES]])| {
+        let buffer = &mut scratch[..message_bytes * output.len()];
         for (lane, message) in buffer.chunks_exact_mut(message_bytes).enumerate() {
             message[..prefix.len()].copy_from_slice(&prefix);
             let child = 2 * (tile * HASH_TILE + lane);
@@ -2508,10 +2562,12 @@ fn hash_parent_level_reusing(children: &[[u8; DIGEST_BYTES]], mut output: Vec<[u
     };
     #[cfg(feature = "parallel")]
     if output.len() >= 4096 {
-        output.par_chunks_mut(HASH_TILE).enumerate().for_each(hash_tile);
+        output.par_chunks_mut(HASH_TILE).enumerate()
+            .for_each_init(|| vec![0; message_bytes * HASH_TILE], hash_tile);
         return output;
     }
-    output.chunks_mut(HASH_TILE).enumerate().for_each(hash_tile);
+    let mut scratch = vec![0; message_bytes * HASH_TILE];
+    output.chunks_mut(HASH_TILE).enumerate().for_each(|tile| hash_tile(&mut scratch, tile));
     output
 }
 

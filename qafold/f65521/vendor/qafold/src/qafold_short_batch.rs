@@ -1,8 +1,17 @@
 //! Authenticated linear folding of committed codewords with identical parameters.
 //! The caller binds roots/weights/folded root before deriving the query seed.
 use super::*;
+#[path = "qafold_short_batch_wire.rs"]
+mod compact_wire;
 
 impl<B: ShortBaseField> ShortQaFoldPC<B> {
+    #[cfg(test)]
+    pub(crate) fn expanded_fold_size(&self, pp: &ShortQaFoldParameters<B>, blocks: usize, bytes: &[u8]) -> Result<usize, Error> {
+        if !bytes.starts_with(b"QAFOLDB2") { return Ok(bytes.len()); }
+        let (rows, cols) = self.batch_shape(pp)?;
+        let count = self.fold_selection(pp, [0; 32])?.len();
+        Ok(compact_wire::expand::<B>(bytes, blocks, rows, cols, count)?.len())
+    }
     fn batch_shape(&self, pp: &ShortQaFoldParameters<B>) -> Result<(usize, usize), Error> {
         validate_parameters(self, pp)?;
         Ok((
@@ -112,7 +121,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             };
             write_base_rows(&mut bytes, &payload)?;
         }
-        Ok(bytes)
+        compact_wire::compact::<B>(&bytes)
     }
 
     pub(crate) fn prove_codeword_fold_recomputed<T>(
@@ -156,7 +165,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             if bytes.len() > 256 * 1024 * 1024 { return Err(Error::EncodingError); }
         }
         bytes.extend_from_slice(&serialize(folded)?);
-        Ok(bytes)
+        compact_wire::compact::<B>(&bytes)
     }
 
     pub(crate) fn verify_codeword_fold(
@@ -177,6 +186,11 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             return Ok(false);
         }
         let selection = self.fold_selection(pp, seed)?;
+        let expanded;
+        let bytes = if bytes.starts_with(b"QAFOLDB2") {
+            expanded = compact_wire::expand::<B>(bytes, roots.len(), rows, cols, selection.len())?;
+            expanded.as_slice()
+        } else { bytes };
         let mut reader = ByteReader::new(bytes);
         if reader.take(8)? != b"QAFOLDB1" || reader.read_len()? != roots.len() {
             return Ok(false);

@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "/home/mscong1/qafold-brakefold-refresh-four-20261128/run_interleaved_four.py", line 163, in main
+    subprocess.run(describe, check=True, stdout=out, env=env)
+  File "/usr/lib/python3.10/subprocess.py", line 526, in run
+    raise CalledProcessError(retcode, process.args,
+subprocess.CalledProcessError: Command '['python3', '/home/mscong1/qafold-brakefold-refresh-four-20261128/f65521/modelconvert.py', 'describe-json', '--input', '/home/mscong1/git/model-data/Llama-3.1-8B-W8A8', '--model-family', 'llama-w8a8', '--storage-dtype', 'i8']' returned non-zero exit status 1.

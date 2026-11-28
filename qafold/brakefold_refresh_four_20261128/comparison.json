@@ -1,0 +1,62 @@
+[
+  {
+    "label": "8b8-recompute",
+    "prover_seconds": 32.017922805,
+    "commit_seconds": 11.989590132,
+    "opening_with_serialization_seconds": 20.028332673,
+    "independent_verifier_seconds": 0.139462511,
+    "prover_setup_seconds": 8.152997903,
+    "verifier_setup_seconds": 10.076977099,
+    "peak_rss_gib": 24.28907012939453,
+    "proof_bytes": 8555410,
+    "proof_kib": 8354.892578125,
+    "old_prover_seconds": 34.256294553000004,
+    "old_proof_kib": 8354.892578125,
+    "proof_reduction_percent": 0.0
+  },
+  {
+    "label": "8b16-recompute",
+    "prover_seconds": 49.433579087,
+    "commit_seconds": 13.195737177,
+    "opening_with_serialization_seconds": 36.23784191,
+    "independent_verifier_seconds": 0.103148595,
+    "prover_setup_seconds": 15.523408612,
+    "verifier_setup_seconds": 19.465750348,
+    "peak_rss_gib": 32.812503814697266,
+    "proof_bytes": 8788658,
+    "proof_kib": 8582.673828125,
+    "old_prover_seconds": 68.89622234000001,
+    "old_proof_kib": 8582.673828125,
+    "proof_reduction_percent": 0.0
+  },
+  {
+    "label": "70b8-recompute",
+    "prover_seconds": 318.611007117,
+    "commit_seconds": 90.255142785,
+    "opening_with_serialization_seconds": 228.355864332,
+    "independent_verifier_seconds": 0.171490832,
+    "prover_setup_seconds": 131.072161298,
+    "verifier_setup_seconds": 164.866811949,
+    "peak_rss_gib": 142.30039596557617,
+    "proof_bytes": 10278143,
+    "proof_kib": 10037.2490234375,
+    "old_prover_seconds": 305.058776285,
+    "old_proof_kib": 10037.2490234375,
+    "proof_reduction_percent": 0.0
+  },
+  {
+    "label": "70b16-recompute",
+    "prover_seconds": 520.317213877,
+    "commit_seconds": 153.492357192,
+    "opening_with_serialization_seconds": 366.824856685,
+    "independent_verifier_seconds": 0.168905776,
+    "prover_setup_seconds": 253.901710279,
+    "verifier_setup_seconds": 323.356376841,
+    "peak_rss_gib": 288.6075859069824,
+    "proof_bytes": 11572159,
+    "proof_kib": 11300.9365234375,
+    "old_prover_seconds": 521.906456453,
+    "old_proof_kib": 11300.9365234375,
+    "proof_reduction_percent": 0.0
+  }
+]

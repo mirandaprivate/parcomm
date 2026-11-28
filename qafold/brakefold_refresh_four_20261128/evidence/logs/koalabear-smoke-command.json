@@ -1,0 +1,16 @@
+[
+  "/dev/shm/mscong1-qafold-brakefold-refresh-four-20261128-build/target-koalabear/release/parcomm-qafold-koalabear-8b",
+  "demo",
+  "--output",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/bundles/koalabear-smoke",
+  "--threads",
+  "64",
+  "--interleave-log",
+  "7",
+  "--packed-log",
+  "4",
+  "--terminal-log",
+  "10",
+  "--cache-mode",
+  "recompute"
+]

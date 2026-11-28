@@ -32,3 +32,11 @@ lto = "thin"
 
 [profile.test]
 opt-level = 3
+
+[[example]]
+name = "qa_encoding"
+required-features = ["encoding-profile"]
+
+[[example]]
+name = "qa_cache_probe"
+required-features = ["encoding-profile"]

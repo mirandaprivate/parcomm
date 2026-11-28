@@ -1,0 +1,396 @@
+[
+  {
+    "label": "8b8-recompute",
+    "runs": 1,
+    "terminal_log": 10,
+    "interleave_log": 7,
+    "result": {
+      "active_entries": 8053329920,
+      "bucket_count": 489,
+      "cache_mode": "recompute",
+      "claim_generation_seconds": 1.129325749,
+      "commit_seconds": 11.989590132,
+      "field": "F65521/F65521^8",
+      "input_seconds": 54.661101938,
+      "interleave_columns": 128,
+      "logical_entries": 8589934592,
+      "matrix_count": 291,
+      "opening_with_serialization_seconds": 20.028332673,
+      "pcs_layout": "whole-matrix-interleaved",
+      "proof_blake2s": "[a9, ce, b3, d1, f8, cd, 1a, 6c, ab, 7b, d8, e3, 6b, 78, 4e, 9f, d9, ff, e, e9, d6, ae, 60, 3b, 3e, 54, 5a, 7c, 4e, 9b, 1c, 98]",
+      "proof_bytes": 8555410,
+      "prover_profile": {
+        "conversion_seconds": 0.003044322,
+        "native_openings": 1,
+        "packed_eo_seconds": 8.237546863,
+        "pcs_decide_seconds": 0.559840499,
+        "pcs_native_opening_seconds": 9.654418466,
+        "pcs_open_seconds": 11.309891229,
+        "pcs_projection_seconds": 0.65966788,
+        "pcs_reconstruction_seconds": 0.372207512,
+        "pcs_sumcheck_seconds": 0.054753219,
+        "terminal_batch_binding_seconds": 0.0,
+        "terminal_batch_folding_seconds": 0.0
+      },
+      "prover_threads": 64,
+      "public_commitment_json_bytes": 7859,
+      "root_bytes": 32,
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 8.152997903,
+      "total_prover_seconds": 32.017922805,
+      "verified": true,
+      "verifier_profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.007414138,
+        "native_openings": 1,
+        "pcs_seconds": 0.071701684
+      },
+      "verifier_threads": 1,
+      "verify_decode_seconds": 0.092394213
+    },
+    "verification": {
+      "profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.009271596,
+        "native_openings": 1,
+        "pcs_seconds": 0.08706966
+      },
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 10.076977099,
+      "threads": 1,
+      "verification_with_read_decode_seconds": 0.139462511,
+      "verified": true
+    },
+    "artifact_sha256": {
+      "commitment.json": "83f49f2093c7af6c44e1aae59d5d2bbd8cfbc7d01b123bf9a9504a9aa961f858",
+      "claims.json": "cba8043dfd0f207e20812ff6754256c2c3739f59aa3cf882d83ba99f51dff8c5",
+      "proof.bin": "048a482d9ca7870e17735c83bb7869c6dd3321e180e6a4c7955627d1760bf1c8",
+      "result.json": "7875a77e3bfe80513aba2e4936ad699965b05b4d3e82c1b43847111221cfed70",
+      "verification.json": "60173ff7c0bed1ca6c48b907253e6d75a854f8b90334d93cc673e30fb7cff96b"
+    },
+    "input_sha256": "5b3bccda178bea933b34100f2112fad6819d281be85cc9a9131728e4d883db5d",
+    "input_bytes": 8053329920,
+    "peak_rss_kib": 25468936,
+    "pipeline_wall_seconds": 96.1405128389597,
+    "host_before": {
+      "utc": "2026-11-28T14:59:24Z",
+      "load": [
+        7.380859375,
+        8.677734375,
+        8.36328125
+      ],
+      "available_gib": 355.4406929016113,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  668 4940740 python\n3145819  101 1537456 python\n 660950 14.4 122884 uhs-cfg\n3162431  6.8 502708 python\n 660949  3.5 109816 uhs-data\n 660994  1.9 1030308 uhs-epp\n3166122  1.6 19076 python3\n3145877  1.5  9868 sshd\n3042025  1.2 24504 nvtop\n3134779  1.0 603152 node\n3145881  1.0 24752 python3\n3134791  0.9 1422332 node\n  12152  0.8 599908 firefox\n  12316  0.6 99216 Privileged Cont\n2945162  0.5 302188 update-manager"
+    },
+    "host_after": {
+      "utc": "2026-11-28T15:01:00Z",
+      "load": [
+        32.1689453125,
+        14.39404296875,
+        10.28955078125
+      ],
+      "available_gib": 354.80728912353516,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  667 4941420 python\n3145819  101 1532288 python\n3166122 23.8 34664 python3\n 660950 14.4 123184 uhs-cfg\n3162431  5.5 502720 python\n 660949  3.5 120756 uhs-data\n 660994  1.9 1030308 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3134779  1.0 603156 node\n3145881  1.0 25100 python3\n  12152  0.8 599908 firefox\n3134791  0.8 1422340 node\n  12316  0.6 99200 Privileged Cont\n2945162  0.5 302188 update-manager"
+    }
+  },
+  {
+    "label": "8b16-recompute",
+    "runs": 1,
+    "terminal_log": 10,
+    "interleave_log": 7,
+    "result": {
+      "active_entries": 8053329920,
+      "bucket_count": 489,
+      "cache_mode": "recompute",
+      "claim_generation_seconds": 1.025556585,
+      "commit_seconds": 13.195737177,
+      "field": "KoalaBear/KoalaBear^4",
+      "input_seconds": 115.848975716,
+      "input_stream_blake2s": "65657955844544f92da3325c1685ee9c783be5aa28a5173f4e605ec2eb16ab8d",
+      "interleave_columns": 128,
+      "logical_entries": 8589934592,
+      "matrix_count": 291,
+      "opening_with_serialization_seconds": 36.23784191,
+      "pcs_layout": "whole-matrix-interleaved",
+      "proof_blake2s": "[23, 32, 59, 7b, af, f1, af, a3, 54, 17, 9d, 26, d8, 8, 57, a, 1d, 40, e3, 41, 24, a9, b1, c3, 41, aa, 35, 8d, af, d8, a2, 85]",
+      "proof_bytes": 8788658,
+      "prover_profile": {
+        "conversion_seconds": 0.002109753,
+        "eo": {
+          "binary_eo_seconds": 4.679108297,
+          "consistency_check_seconds": 0.452014642,
+          "folded_tbv_seconds": 3.959512755,
+          "packed_witness_seconds": 0.550880077,
+          "tbv_cross_terms_seconds": 0.852948085
+        },
+        "native_openings": 1,
+        "packed_eo_seconds": 11.475171034,
+        "pcs_decide_seconds": 0.833167006,
+        "pcs_native_opening_seconds": 21.290629231,
+        "pcs_open_seconds": 23.944059979,
+        "pcs_projection_seconds": 1.142643144,
+        "pcs_reconstruction_seconds": 0.577282639,
+        "pcs_sumcheck_seconds": 0.09665524,
+        "terminal_batch_binding_seconds": 0.0,
+        "terminal_batch_folding_seconds": 0.0
+      },
+      "prover_threads": 64,
+      "public_commitment_json_bytes": 7858,
+      "root_bytes": 32,
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 15.523408612,
+      "total_prover_seconds": 49.433579087,
+      "verified": true,
+      "verifier_profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.006348941,
+        "native_openings": 1,
+        "pcs_seconds": 0.061350566
+      },
+      "verifier_threads": 1,
+      "verify_decode_seconds": 0.078262053,
+      "workflow_wall_seconds": 181.923026788
+    },
+    "verification": {
+      "profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.003935328,
+        "native_openings": 1,
+        "pcs_seconds": 0.067819372
+      },
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 19.465750348,
+      "threads": 1,
+      "verification_with_read_decode_seconds": 0.103148595,
+      "verified": true
+    },
+    "artifact_sha256": {
+      "commitment.json": "abffa11132613a8e3d551aedac80c50318fb8f81dd4f201f27859c856408f6db",
+      "claims.json": "16f6d814360d864a7d0b46af615ae049e3efa5cb6a30b168ffdc92c70068e724",
+      "proof.bin": "386f5243b8166eaa4beeaf5b500f3212a5e76be351be445d8a7d4408acc872a9",
+      "result.json": "9eafb1405d0a60f61cdbb4c1b54243a2bf448031dcd6f8534ef50878b159d4f2",
+      "verification.json": "41414044c99ae595996f72ca30e4b5cd9787a1e6ad65bd65dcc649294807818d"
+    },
+    "input_sha256": "4a402790ceb49665c11d0f1466f0893b3b32d9445740756ee7eaf1a65c8d1c5f",
+    "input_bytes": 16106659840,
+    "peak_rss_kib": 34406404,
+    "pipeline_wall_seconds": 182.09367888001725,
+    "host_before": {
+      "utc": "2026-11-28T15:02:01Z",
+      "load": [
+        17.2509765625,
+        13.49853515625,
+        10.25830078125
+      ],
+      "available_gib": 355.0941925048828,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  667 4941420 python\n3145819  102 1532288 python\n3166122 15.6 19264 python3\n 660950 14.4 124328 uhs-cfg\n3162431  4.9 502732 python\n 660949  3.5 115868 uhs-data\n 660994  1.9 1030308 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3134779  1.0 603156 node\n3145881  1.0 23156 python3\n  12152  0.8 599908 firefox\n3134791  0.8 1422348 node\n  12316  0.6 99200 Privileged Cont\n2945162  0.5 302188 update-manager"
+    },
+    "host_after": {
+      "utc": "2026-11-28T15:05:03Z",
+      "load": [
+        26.521484375,
+        15.7705078125,
+        11.46240234375
+      ],
+      "available_gib": 353.5030860900879,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  664 4941420 python\n3169030  126 339376 rustc\n3167515 87.8 1328016 python\n3166122 23.8 35668 python3\n 660950 14.4 123872 uhs-cfg\n3167904  9.4 43312 cargo\n3162431  3.8 502756 python\n 660949  3.5 113484 uhs-data\n 660994  1.9 1030308 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3145881  1.0 23276 python3\n3134779  0.9 603196 node\n  12152  0.8 586728 firefox\n3134791  0.8 1422368 node"
+    }
+  },
+  {
+    "label": "70b8-recompute",
+    "runs": 1,
+    "terminal_log": 10,
+    "interleave_log": 7,
+    "result": {
+      "active_entries": 70599843840,
+      "bucket_count": 1209,
+      "cache_mode": "recompute",
+      "claim_generation_seconds": 9.591240369,
+      "commit_seconds": 90.255142785,
+      "field": "F65521/F65521^8",
+      "input_seconds": 418.502367855,
+      "interleave_columns": 128,
+      "logical_entries": 137438953472,
+      "matrix_count": 723,
+      "opening_with_serialization_seconds": 228.355864332,
+      "pcs_layout": "whole-matrix-interleaved",
+      "proof_blake2s": "[ff, d7, bc, 36, 52, d5, de, 85, 2b, 40, 84, 30, 6f, 68, 3b, f1, a, dc, 52, 47, f5, 1c, 72, 1c, b3, e0, b2, a6, 46, 53, e, 9f]",
+      "proof_bytes": 10278143,
+      "prover_profile": {
+        "conversion_seconds": 0.020960673,
+        "native_openings": 1,
+        "packed_eo_seconds": 39.73302337,
+        "pcs_decide_seconds": 5.100220679,
+        "pcs_native_opening_seconds": 160.6263457,
+        "pcs_open_seconds": 183.265685879,
+        "pcs_projection_seconds": 11.418534705999999,
+        "pcs_reconstruction_seconds": 5.124566178,
+        "pcs_sumcheck_seconds": 0.9725790759999999,
+        "terminal_batch_binding_seconds": 0.0,
+        "terminal_batch_folding_seconds": 0.0
+      },
+      "prover_threads": 64,
+      "public_commitment_json_bytes": 18933,
+      "root_bytes": 32,
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 131.072161298,
+      "total_prover_seconds": 318.611007117,
+      "verified": true,
+      "verifier_profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.015422373,
+        "native_openings": 1,
+        "pcs_seconds": 0.082351921
+      },
+      "verifier_threads": 1,
+      "verify_decode_seconds": 0.114474737
+    },
+    "verification": {
+      "profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.016719841,
+        "native_openings": 1,
+        "pcs_seconds": 0.096672946
+      },
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 164.866811949,
+      "threads": 1,
+      "verification_with_read_decode_seconds": 0.171490832,
+      "verified": true
+    },
+    "artifact_sha256": {
+      "commitment.json": "5a182070b7e471a0cfa8d9d9b27d7210b23cabb232547a0a786923714ebbea0f",
+      "claims.json": "8659290d27de7636f982dc79be951d966ba29f50adb5380e7d7b1faba869ef51",
+      "proof.bin": "18982a016a4662dbef3d771246b7648ceef3c29bd75f3dc245566852e83b8b40",
+      "result.json": "46e22a0b07ea1ac42a61e387191f3478f32e225c19ee2d8babf7408f437d02cf",
+      "verification.json": "191f80f0b35ca4d1fe22f2048d3b1ae35ef0c7e6ee474099481c6cad65fdd822"
+    },
+    "input_sha256": "1831cb4b5de22794fb7a98f0de0a54fc303738d572ca17934bc695cdee4bc6f8",
+    "input_bytes": 70599843840,
+    "peak_rss_kib": 149212780,
+    "pipeline_wall_seconds": 878.7041758326814,
+    "host_before": {
+      "utc": "2026-11-28T15:06:04Z",
+      "load": [
+        15.94921875,
+        14.88037109375,
+        11.4365234375
+      ],
+      "available_gib": 354.87964248657227,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  663 4941420 python\n3169219 97.5 469796 runner\n3167515 90.1 1345596 python\n3166122 20.3 22500 python3\n 660950 14.4 124748 uhs-cfg\n 660949  3.5 116880 uhs-data\n3162431  3.5 502756 python\n 660994  1.9 1025412 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3145881  1.0 25768 python3\n3134779  0.9 603200 node\n  12152  0.8 586728 firefox\n3134791  0.8 1422376 node\n  12316  0.6 99196 Privileged Cont"
+    },
+    "host_after": {
+      "utc": "2026-11-28T15:20:42Z",
+      "load": [
+        47.01953125,
+        39.36279296875,
+        23.6083984375
+      ],
+      "available_gib": 353.2127876281738,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  652 4886344 python\n3171166  323 510640 python\n3170505 94.6 3291168 python\n3166122 23.7 37600 python3\n 660950 14.4 123860 uhs-cfg\n 660949  3.5 112960 uhs-data\n 660994  1.9 1027684 uhs-epp\n3042025  1.2 24292 nvtop\n  12152  0.8 547976 firefox\n3134779  0.8 573064 node\n  12316  0.6 99288 Privileged Cont\n3134791  0.6 1318740 node\n2945162  0.5 297732 update-manager\n3010116  0.5 689804 MainThread\n3088479  0.5 443640 python"
+    }
+  },
+  {
+    "label": "70b16-recompute",
+    "runs": 1,
+    "terminal_log": 10,
+    "interleave_log": 7,
+    "result": {
+      "active_entries": 70599843840,
+      "bucket_count": 1209,
+      "cache_mode": "recompute",
+      "claim_generation_seconds": 8.006342142,
+      "commit_seconds": 153.492357192,
+      "field": "KoalaBear/KoalaBear^4",
+      "input_seconds": 1024.304332365,
+      "input_stream_blake2s": "6803d4e3499adf50c04f429d02b31a8810c4e8b9a2e64034eeece741beb0f0bc",
+      "interleave_columns": 128,
+      "logical_entries": 137438953472,
+      "matrix_count": 723,
+      "opening_with_serialization_seconds": 366.824856685,
+      "pcs_layout": "whole-matrix-interleaved",
+      "proof_blake2s": "[76, 4d, ca, 18, ce, 7e, d7, f, d1, 40, 5f, 9c, 3b, d1, 1e, 7e, 97, cf, 49, 55, 28, 14, c2, 84, 84, db, c9, 8b, 4a, b8, 81, e1]",
+      "proof_bytes": 11572159,
+      "prover_profile": {
+        "conversion_seconds": 0.005457275,
+        "eo": {
+          "binary_eo_seconds": 20.82035288,
+          "consistency_check_seconds": 1.942682684,
+          "folded_tbv_seconds": 16.569330819,
+          "packed_witness_seconds": 8.749627129,
+          "tbv_cross_terms_seconds": 4.88273339
+        },
+        "native_openings": 1,
+        "packed_eo_seconds": 57.355240915,
+        "pcs_decide_seconds": 10.772645522,
+        "pcs_native_opening_seconds": 255.429229418,
+        "pcs_open_seconds": 299.423128536,
+        "pcs_projection_seconds": 23.195336717,
+        "pcs_reconstruction_seconds": 8.456996679,
+        "pcs_sumcheck_seconds": 1.532794058,
+        "terminal_batch_binding_seconds": 0.0,
+        "terminal_batch_folding_seconds": 0.0
+      },
+      "prover_threads": 64,
+      "public_commitment_json_bytes": 18945,
+      "root_bytes": 32,
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 253.901710279,
+      "total_prover_seconds": 520.317213877,
+      "verified": true,
+      "verifier_profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.011418224,
+        "native_openings": 1,
+        "pcs_seconds": 0.080388278
+      },
+      "verifier_threads": 1,
+      "verify_decode_seconds": 0.106407776,
+      "workflow_wall_seconds": 1806.664707986
+    },
+    "verification": {
+      "profile": {
+        "authenticated_roots": 1,
+        "conversion_eo_seconds": 0.012921883,
+        "native_openings": 1,
+        "pcs_seconds": 0.098471983
+      },
+      "scope": "public-metadata ParComm complete flow",
+      "setup_seconds": 323.356376841,
+      "threads": 1,
+      "verification_with_read_decode_seconds": 0.168905776,
+      "verified": true
+    },
+    "artifact_sha256": {
+      "commitment.json": "c1d4f95253eed492c73d8964d2d592f1e9b48a8dcc41ae68779b519b69f834f2",
+      "claims.json": "d22b6cf285b702c3b209116ddcf466cf19724daa5fb21829355b40318a43cac4",
+      "proof.bin": "abca54a1b725cdc9f29027d4b0cee53a66bbff73fa083757c99ce33228a8283c",
+      "result.json": "cf484b1d74d3aedc1ed2354ddba516def5e034898889b89438becb60c549bae0",
+      "verification.json": "ded8b21f0bc80fe8e4464a43d542c4d90521dd32a2359caf9f5b11fb4ee1d8bb"
+    },
+    "input_sha256": "0aa5428f88d876241ce08db0a16c5a1d7a395cf6fde2a563052dc02a9ad6c7c3",
+    "input_bytes": 141199687680,
+    "peak_rss_kib": 302626988,
+    "pipeline_wall_seconds": 1808.9676347570494,
+    "host_before": {
+      "utc": "2026-11-28T15:24:40Z",
+      "load": [
+        11.3837890625,
+        23.0244140625,
+        20.3837890625
+      ],
+      "available_gib": 356.43053436279297,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  650 4990508 python\n3171761  112 640688 python\n3166122 20.0 24064 python3\n 660950 14.4 124480 uhs-cfg\n3171166  9.9 510740 python\n 660949  3.5 112480 uhs-data\n 660994  1.9 1026716 uhs-epp\n3042025  1.1 24292 nvtop\n  12152  0.8 550320 firefox\n3134779  0.7 573104 node\n  12316  0.6 98664 Privileged Cont\n3134791  0.6 1318768 node\n2945162  0.5 297732 update-manager\n3010116  0.5 689804 MainThread\n3088479  0.5 443640 python"
+    },
+    "host_after": {
+      "utc": "2026-11-28T15:54:49Z",
+      "load": [
+        32.9306640625,
+        41.22216796875,
+        28.19091796875
+      ],
+      "available_gib": 355.9233589172363,
+      "processes": "    PID %CPU   RSS COMMAND\n3088605  626 3247240 python\n3172521 94.1 1551792 python\n3166122 23.6 36804 python3\n 660950 14.4 117724 uhs-cfg\n3175806  3.7 283236 python\n 660949  3.5 96704 uhs-data\n3173215  2.4 1377124 node\n 660994  1.9 1034412 uhs-epp\n3173204  1.3 501348 node\n3042025  1.1 17748 nvtop\n  12152  0.8 406504 firefox\n  12316  0.6 71732 Privileged Cont\n2945162  0.5 79664 update-manager\n3010116  0.5 647200 MainThread\n3088479  0.5 163948 python"
+    }
+  }
+]

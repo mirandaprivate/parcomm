@@ -1,0 +1,12 @@
+[
+  "/usr/bin/time",
+  "-v",
+  "-o",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/logs/70b16-recompute-verify-resources.log",
+  "/dev/shm/mscong1-qafold-brakefold-refresh-four-20261128-build/target-koalabear/release/parcomm-qafold-koalabear-8b",
+  "verify",
+  "--output",
+  "/home/mscong1/qafold-brakefold-refresh-four-20261128/bundles/70b16-recompute",
+  "--threads",
+  "1"
+]

@@ -22,7 +22,7 @@ impl PackedBatchProof {
 
 // Consume compact input while its packed value is in a register. Accumulator
 // bounds are unchanged from project_lanes; no full-block witness is allocated.
-fn project_lanes_from_fn<T: Fn(usize) -> F + Sync>(weights: &[F], source: T) -> [F; LANES] {
+pub(super) fn project_lanes_from_fn<T: Fn(usize) -> F + Sync>(weights: &[F], source: T) -> [F; LANES] {
     let accumulate = |(tile, weights): (usize, &[F])| {
         let mut raw: RawLanes = [0; LANES * LANES];
         for (offset, weight) in weights.iter().enumerate() {
@@ -40,12 +40,12 @@ fn project_lanes_from_fn<T: Fn(usize) -> F + Sync>(weights: &[F], source: T) -> 
         .fold([0; LANES * LANES], merge_raw_lanes))
 }
 
-fn consecutive_powers(value: F, count: usize) -> Vec<F> {
+pub(super) fn consecutive_powers(value: F, count: usize) -> Vec<F> {
     std::iter::successors(Some(F::one()), |power| Some(*power * value))
         .take(count)
         .collect()
 }
-fn conjugates(lanes: &[F; LANES]) -> [F; LANES] {
+pub(super) fn conjugates(lanes: &[F; LANES]) -> [F; LANES] {
     let basis = basis();
     std::array::from_fn(|image| {
         (0..LANES).fold(F::zero(), |sum, lane| {
@@ -53,7 +53,7 @@ fn conjugates(lanes: &[F; LANES]) -> [F; LANES] {
         })
     })
 }
-fn nonzero_challenge(transcript: &mut Transcript) -> F {
+pub(super) fn nonzero_challenge(transcript: &mut Transcript) -> F {
     loop {
         let value = transcript.challenge();
         if value != F::zero() {
@@ -61,14 +61,14 @@ fn nonzero_challenge(transcript: &mut Transcript) -> F {
         }
     }
 }
-fn absorb_cross(transcript: &mut Transcript, positive: &[F], negative: &[F]) -> Result<(), Error> {
+pub(super) fn absorb_cross(transcript: &mut Transcript, positive: &[F], negative: &[F]) -> Result<(), Error> {
     transcript.bytes(b"block-packed-eo-cross");
     for &value in positive.iter().chain(negative) {
         transcript.field(value)?;
     }
     Ok(())
 }
-fn update_eo(mut claim: F, positive: &[F], negative: &[F], challenge: F) -> F {
+pub(super) fn update_eo(mut claim: F, positive: &[F], negative: &[F], challenge: F) -> F {
     let inverse = challenge.try_inverse().unwrap();
     let mut forward = challenge;
     let mut backward = inverse;
@@ -79,7 +79,7 @@ fn update_eo(mut claim: F, positive: &[F], negative: &[F], challenge: F) -> F {
     }
     claim
 }
-fn folded_coefficients(high: &[F], powers: &[F; LANES], challenge: F) -> [F; LANES] {
+pub(super) fn folded_coefficients(high: &[F], powers: &[F; LANES], challenge: F) -> [F; LANES] {
     let forward = consecutive_powers(challenge, high.len());
     std::array::from_fn(|image| {
         powers[image]
@@ -96,7 +96,7 @@ fn binding_seed(transcript: &mut Transcript, final_value: F) -> Result<[u8; 32],
     transcript.field(final_value)?;
     Ok(transcript.0.clone().finalize().into())
 }
-fn put_part(bytes: &mut Vec<u8>, part: &[u8]) {
+pub(super) fn put_part(bytes: &mut Vec<u8>, part: &[u8]) {
     bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
     bytes.extend_from_slice(part);
 }

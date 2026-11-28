@@ -1,32 +1,34 @@
-QAFold ParComm full public-metadata end-to-end experiment: Llama-8B 16-bit
-Implementation: DRAM optimization; column-contiguous logical input; low-memory recompute.
+QAFold ParComm full public-metadata end-to-end experiment
 Layout: whole-matrix interleave; version=3; interleave_log=7 (128 columns).
-Persistent roots=1; native openings=1; no cross-root binding proof.
-packed_log=4; terminal_log=10; query_rf_bits=100.
-CPU only; prover_threads=64; independent_verifier_threads=1; runs=1.
-Input: BF16 raw bit patterns interpreted as signed i16.
-Scope: public shape/point/value; complete ParComm verification; no ZK wrapper or model inference.
-Prover=commit+opening/serialization; setup, input conversion/loading and claim generation are separate.
-Independent verifier includes proof read/decode, excludes setup. RAM is process Peak RSS.
-Unrelated concurrent workloads were preserved; single-run comparisons are not controlled speedup measurements.
-source_measurement = qafold/dram_64t_8b16_20261113/evidence/logs/measurements.json
+Persistent roots=1; native openings=1; no chunk or cross-root binding proof.
+packed_log=4; terminal_log=10; query_rf_bits=100
+cache_mode=recompute (low memory); runs=1; CPU only; prover_threads=64; independent_verifier_threads=1.
+Scope: public shape/point/value; full verification; no ZK wrapper or model inference.
+8-bit: W8A8 signed integers; 16-bit: BF16 raw bit patterns.
+Prover=commit+opening/serialization; setup, input loading and claim generation are separate.
+Verifier includes proof read/decode, excludes setup. All Merkle/codeword reconstruction is in prover time.
+Unrelated concurrent workloads were preserved; see logs/load.jsonl. Single-run comparisons are not controlled speedup measurements.
+source_measurement = C:\Users\miranda\git\parcomm\qafold\brakefold_refresh_four_20261128\evidence\logs\measurements.json
 source_record = 8b16-recompute
-previous_result = qafold/root_log_update_20261113/previous_results/result_llama8B_16bit_qafold.log
-source_archive_sha256 = see source manifest
-source_manifest_sha256 = dc0c8b6964c92588d037969eb123adce54ad0f92015c465a59a350e7fc57ced6
-results_archive_sha256 = cce4932f426fac99f029baf03b9d84ffb36d813c518f4c4e828f27c2ea0be72f
+previous_result = C:\Users\miranda\git\parcomm\qafold\brakefold_refresh_four_20261128\previous_results\result_llama8B_16bit_qafold.log
+source_archive_sha256 = c44b5d5e950a77146ccb5dbe7a3569ee2f4faf2ee901e4a5b5d7d6ed93cb9edc
+results_archive_sha256 = c1421660a49035ca96df7fd410a5e2c288f05f70ab94fa0b02eb0a914aa32950
 
-prover_seconds = 68.89622234000001
-commit_seconds = 22.096056698
-opening_with_serialization_seconds = 46.800165642
-independent_verifier_seconds = 0.121958337
-prover_setup_seconds = 15.548539896
-verifier_setup_seconds = 19.446003144
-peak_rss_gib = 32.818138122558594
+prover_seconds = 49.433579087
+commit_seconds = 13.195737177
+opening_with_serialization_seconds = 36.23784191
+independent_verifier_seconds = 0.103148595
+prover_setup_seconds = 15.523408612
+verifier_setup_seconds = 19.465750348
+peak_rss_gib = 32.812503814697266
 proof_bytes = 8788658
 proof_kib = 8582.673828125
-input_seconds = 81.575248164
-claim_generation_seconds = 0.900678006
+old_prover_seconds = 68.89622234000001
+old_proof_kib = 8582.673828125
+proof_reduction_percent = 0.0
+input_seconds = 115.848975716
+claim_generation_seconds = 1.025556585
+pipeline_wall_seconds = 182.09367888001725
 
 === Full original measurement record (JSON) ===
 {
@@ -38,35 +40,35 @@ claim_generation_seconds = 0.900678006
     "active_entries": 8053329920,
     "bucket_count": 489,
     "cache_mode": "recompute",
-    "claim_generation_seconds": 0.900678006,
-    "commit_seconds": 22.096056698,
+    "claim_generation_seconds": 1.025556585,
+    "commit_seconds": 13.195737177,
     "field": "KoalaBear/KoalaBear^4",
-    "input_seconds": 81.575248164,
+    "input_seconds": 115.848975716,
     "input_stream_blake2s": "65657955844544f92da3325c1685ee9c783be5aa28a5173f4e605ec2eb16ab8d",
     "interleave_columns": 128,
     "logical_entries": 8589934592,
     "matrix_count": 291,
-    "opening_with_serialization_seconds": 46.800165642,
+    "opening_with_serialization_seconds": 36.23784191,
     "pcs_layout": "whole-matrix-interleaved",
     "proof_blake2s": "[23, 32, 59, 7b, af, f1, af, a3, 54, 17, 9d, 26, d8, 8, 57, a, 1d, 40, e3, 41, 24, a9, b1, c3, 41, aa, 35, 8d, af, d8, a2, 85]",
     "proof_bytes": 8788658,
     "prover_profile": {
-      "conversion_seconds": 0.002095039,
+      "conversion_seconds": 0.002109753,
       "eo": {
-        "binary_eo_seconds": 5.165504335,
-        "consistency_check_seconds": 0.481898448,
-        "folded_tbv_seconds": 3.697529669,
-        "packed_witness_seconds": 0.630502801,
-        "tbv_cross_terms_seconds": 0.873880631
+        "binary_eo_seconds": 4.679108297,
+        "consistency_check_seconds": 0.452014642,
+        "folded_tbv_seconds": 3.959512755,
+        "packed_witness_seconds": 0.550880077,
+        "tbv_cross_terms_seconds": 0.852948085
       },
       "native_openings": 1,
-      "packed_eo_seconds": 11.694286136,
-      "pcs_decide_seconds": 0.850355811,
-      "pcs_native_opening_seconds": 31.11384196,
-      "pcs_open_seconds": 34.299162852,
-      "pcs_projection_seconds": 1.6143529939999999,
-      "pcs_reconstruction_seconds": 0.604551895,
-      "pcs_sumcheck_seconds": 0.109770144,
+      "packed_eo_seconds": 11.475171034,
+      "pcs_decide_seconds": 0.833167006,
+      "pcs_native_opening_seconds": 21.290629231,
+      "pcs_open_seconds": 23.944059979,
+      "pcs_projection_seconds": 1.142643144,
+      "pcs_reconstruction_seconds": 0.577282639,
+      "pcs_sumcheck_seconds": 0.09665524,
       "terminal_batch_binding_seconds": 0.0,
       "terminal_batch_folding_seconds": 0.0
     },
@@ -74,61 +76,61 @@ claim_generation_seconds = 0.900678006
     "public_commitment_json_bytes": 7858,
     "root_bytes": 32,
     "scope": "public-metadata ParComm complete flow",
-    "setup_seconds": 15.548539896,
-    "total_prover_seconds": 68.89622234000001,
+    "setup_seconds": 15.523408612,
+    "total_prover_seconds": 49.433579087,
     "verified": true,
     "verifier_profile": {
       "authenticated_roots": 1,
-      "conversion_eo_seconds": 0.006304139,
+      "conversion_eo_seconds": 0.006348941,
       "native_openings": 1,
-      "pcs_seconds": 0.060360539
+      "pcs_seconds": 0.061350566
     },
     "verifier_threads": 1,
-    "verify_decode_seconds": 0.077414776,
-    "workflow_wall_seconds": 167.01064179
+    "verify_decode_seconds": 0.078262053,
+    "workflow_wall_seconds": 181.923026788
   },
   "verification": {
     "profile": {
       "authenticated_roots": 1,
-      "conversion_eo_seconds": 0.006183341,
+      "conversion_eo_seconds": 0.003935328,
       "native_openings": 1,
-      "pcs_seconds": 0.070511388
+      "pcs_seconds": 0.067819372
     },
     "scope": "public-metadata ParComm complete flow",
-    "setup_seconds": 19.446003144,
+    "setup_seconds": 19.465750348,
     "threads": 1,
-    "verification_with_read_decode_seconds": 0.121958337,
+    "verification_with_read_decode_seconds": 0.103148595,
     "verified": true
   },
   "artifact_sha256": {
     "commitment.json": "abffa11132613a8e3d551aedac80c50318fb8f81dd4f201f27859c856408f6db",
     "claims.json": "16f6d814360d864a7d0b46af615ae049e3efa5cb6a30b168ffdc92c70068e724",
     "proof.bin": "386f5243b8166eaa4beeaf5b500f3212a5e76be351be445d8a7d4408acc872a9",
-    "result.json": "fef9e419369a9ee4d65194f1ae766b937e4f54f61088046603d6de877451e7ac",
-    "verification.json": "beeb50a92da77818937dbfab0a7846ae878b4ea2f0a649bb645415f7f96d13ad"
+    "result.json": "9eafb1405d0a60f61cdbb4c1b54243a2bf448031dcd6f8534ef50878b159d4f2",
+    "verification.json": "41414044c99ae595996f72ca30e4b5cd9787a1e6ad65bd65dcc649294807818d"
   },
   "input_sha256": "4a402790ceb49665c11d0f1466f0893b3b32d9445740756ee7eaf1a65c8d1c5f",
   "input_bytes": 16106659840,
-  "peak_rss_kib": 34412312,
-  "pipeline_wall_seconds": 167.17287707701325,
+  "peak_rss_kib": 34406404,
+  "pipeline_wall_seconds": 182.09367888001725,
   "host_before": {
-    "utc": "2026-11-12T18:41:48Z",
+    "utc": "2026-11-28T15:02:01Z",
     "load": [
-      13.45361328125,
-      12.36279296875,
-      11.63818359375
+      17.2509765625,
+      13.49853515625,
+      10.25830078125
     ],
-    "available_gib": 354.73297119140625,
-    "processes": "    PID %CPU   RSS COMMAND\n2512822  798 3047252 cp_prove\n 660950 14.3 121696 uhs-cfg\n 660949  4.6 109820 uhs-data\n 660994  1.9 594580 uhs-epp\n  12152  0.8 284240 firefox\n  12316  0.6 45856 Privileged Cont\n 660948  0.3 13924 uhs-drv\n    603  0.1     0 kcompactd1\n   2510  0.1  2304 systemd-oomd\n   2562  0.1  2020 irqbalance\n   4368  0.1 76952 gnome-shell\n 596536  0.1 23368 python3\n4155044  0.1     0 kworker/0:1-events\n      1  0.0  8828 systemd\n      2  0.0     0 kthreadd"
+    "available_gib": 355.0941925048828,
+    "processes": "    PID %CPU   RSS COMMAND\n3088605  667 4941420 python\n3145819  102 1532288 python\n3166122 15.6 19264 python3\n 660950 14.4 124328 uhs-cfg\n3162431  4.9 502732 python\n 660949  3.5 115868 uhs-data\n 660994  1.9 1030308 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3134779  1.0 603156 node\n3145881  1.0 23156 python3\n  12152  0.8 599908 firefox\n3134791  0.8 1422348 node\n  12316  0.6 99200 Privileged Cont\n2945162  0.5 302188 update-manager"
   },
   "host_after": {
-    "utc": "2026-11-12T18:44:35Z",
+    "utc": "2026-11-28T15:05:03Z",
     "load": [
-      48.36767578125,
-      22.5146484375,
-      15.2216796875
+      26.521484375,
+      15.7705078125,
+      11.46240234375
     ],
-    "available_gib": 354.2688217163086,
-    "processes": "    PID %CPU   RSS COMMAND\n2512822  798 3047252 cp_prove\n 660950 14.3 122188 uhs-cfg\n 596536 10.9 35600 python3\n 660949  4.6 107736 uhs-data\n 660994  1.9 594580 uhs-epp\n  12152  0.8 284328 firefox\n  12316  0.6 45176 Privileged Cont\n 660948  0.3 13924 uhs-drv\n    603  0.1     0 kcompactd1\n   2510  0.1  2304 systemd-oomd\n   2562  0.1  2020 irqbalance\n   4368  0.1 76952 gnome-shell\n4155044  0.1     0 kworker/0:1-events\n      1  0.0  8828 systemd\n      2  0.0     0 kthreadd"
+    "available_gib": 353.5030860900879,
+    "processes": "    PID %CPU   RSS COMMAND\n3088605  664 4941420 python\n3169030  126 339376 rustc\n3167515 87.8 1328016 python\n3166122 23.8 35668 python3\n 660950 14.4 123872 uhs-cfg\n3167904  9.4 43312 cargo\n3162431  3.8 502756 python\n 660949  3.5 113484 uhs-data\n 660994  1.9 1030308 uhs-epp\n3145877  1.7  9988 sshd\n3042025  1.2 24504 nvtop\n3145881  1.0 23276 python3\n3134779  0.9 603196 node\n  12152  0.8 586728 firefox\n3134791  0.8 1422368 node"
   }
 }

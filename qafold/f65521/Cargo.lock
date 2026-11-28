@@ -38,8 +38,6 @@ dependencies = [
 [[package]]
 name = "blake2s_simd"
 version = "0.5.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35b57973afefe9deca73335c5e1a03d50672f8af5e87233ae152bcf4f337d972"
 dependencies = [
  "arrayref",
  "arrayvec",

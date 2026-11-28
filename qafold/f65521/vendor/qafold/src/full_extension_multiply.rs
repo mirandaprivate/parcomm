@@ -18,6 +18,54 @@ pub(super) fn multiply(left: &mut [F], right: &[F]) {
     }
     for (left,right) in left.iter_mut().zip(right) { *left *= *right; }
 }
+pub(super) fn multiply_rows(left: &mut [F], alpha: &[F], columns: usize) {
+    assert!(columns > 0);
+    assert_eq!(left.len(), alpha.len() * columns);
+    #[cfg(target_arch="x86_64")]
+    // SAFETY: each row is a disjoint, bounded slice of canonical field values;
+    // the selected kernel only loads complete SIMD groups within that row.
+    unsafe {
+        if columns >= 8 && std::is_x86_feature_detected!("avx512f") { return multiply_rows512(left, alpha, columns); }
+        if columns >= 4 && std::is_x86_feature_detected!("avx2") { return multiply_rows256(left, alpha, columns); }
+    }
+    for (row, &scalar) in left.chunks_exact_mut(columns).zip(alpha) {
+        for value in row { *value *= scalar; }
+    }
+}
+
+#[cfg(target_arch="x86_64")]
+#[target_feature(enable="avx2")]
+unsafe fn multiply_rows256(left: &mut [F], alpha: &[F], columns: usize) {
+    unsafe {
+        for (row, &scalar) in left.chunks_exact_mut(columns).zip(alpha) {
+            let constants = core::array::from_fn(|lane| _mm256_set1_epi64x(scalar.coefficients()[lane].as_u16() as i64));
+            let mut index = 0;
+            while index + 4 <= row.len() {
+                let product = product256(load256(row.as_ptr().add(index), false), constants, [_mm256_setzero_si256(); 8]);
+                store256(row.as_mut_ptr().add(index), product);
+                index += 4;
+            }
+            for value in &mut row[index..] { *value *= scalar; }
+        }
+    }
+}
+
+#[cfg(target_arch="x86_64")]
+#[target_feature(enable="avx512f")]
+unsafe fn multiply_rows512(left: &mut [F], alpha: &[F], columns: usize) {
+    unsafe {
+        for (row, &scalar) in left.chunks_exact_mut(columns).zip(alpha) {
+            let constants = core::array::from_fn(|lane| _mm512_set1_epi64(scalar.coefficients()[lane].as_u16() as i64));
+            let mut index = 0;
+            while index + 8 <= row.len() {
+                let product = product512(load512(row.as_ptr().add(index), false), constants, [_mm512_setzero_si512(); 8]);
+                store512(row.as_mut_ptr().add(index), product);
+                index += 8;
+            }
+            for value in &mut row[index..] { *value *= scalar; }
+        }
+    }
+}
 pub(super) fn add_scaled(output: &mut [F], input: &[F], scalar: F) {
     assert_eq!(output.len(), input.len());
     #[cfg(target_arch="x86_64")]

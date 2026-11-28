@@ -6,7 +6,7 @@ fn main() -> Result<()> {
     let threads: usize = std::env::args().nth(2).unwrap_or("8".into()).parse()?;
     rayon::ThreadPoolBuilder::new().num_threads(threads).build_global()?;
     let shape = Shape { rows:(1usize<<((exponent+1)/2))-3, cols:(1usize<<(exponent/2))-5 };
-    let config = Config { chunk_log:exponent-3, packed_log:4, query_rf_bits:100 };
+    let config = Config { interleave_log: 0, chunk_log:exponent-3, packed_log:4, terminal_log: 0, query_rf_bits:100 };
     let start=Instant::now();
     let parameters=Parameters::new(&[shape],config.clone())?;
     let setup=start.elapsed().as_secs_f64();

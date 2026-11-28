@@ -1,0 +1,23 @@
+	Command being timed: "/dev/shm/mscong1-qafold-brakefold-refresh-four-20261128-build/target-f65521/release/parcomm-qafold prove --description /home/mscong1/qafold-brakefold-refresh-four-20261128/logs/8b8-recompute-description.json --input - --output /home/mscong1/qafold-brakefold-refresh-four-20261128/bundles/8b8-recompute --threads 64 --interleave-log 7 --chunk-log 30 --packed-log 4 --terminal-log 10 --cache-mode recompute"
+	User time (seconds): 1582.04
+	System time (seconds): 61.92
+	Percent of CPU this job got: 1710%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 1:36.13
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 25468936
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 0
+	Minor (reclaiming a frame) page faults: 9548537
+	Voluntary context switches: 246212
+	Involuntary context switches: 6270
+	Swaps: 0
+	File system inputs: 8
+	File system outputs: 19592
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

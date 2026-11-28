@@ -106,6 +106,17 @@ impl Neg for FullPrime65521Ext8 {
 }
 
 impl ShortFieldElement for FullPrime65521Ext8 {
+    #[inline]
+    fn transform4_slices<const MOBIUS: bool>(parts: [&mut [Self]; 4]) {
+        simd::transform4::<MOBIUS>(parts);
+    }
+
+    fn sub_assign_slice(output: &mut [Self], input: &[Self]) { simd::subtract(output, input); }
+    fn mul_assign_rows(left: &mut [Self], alpha: &[Self], columns: usize,
+        _prepared: Option<&crate::qafold_short::PreparedEncodingMultipliers<Self>>, _offset: usize) {
+        multiply::multiply_rows(left, alpha, columns);
+    }
+
     fn mul_assign_slice(left: &mut [Self], right: &[Self]) { multiply::multiply(left,right); }
     fn mul_add_scalar_slice(output: &mut [Self], input: &[Self], scalar: Self) { multiply::add_scaled(output,input,scalar); }
 
@@ -187,6 +198,10 @@ impl ShortBaseField for FullPrime65521Ext8 {
 }
 
 impl ShortExtensionField<FullPrime65521Ext8> for FullPrime65521Ext8 {
+    fn mul_add_base_slice(output: &mut [Self], input: &[Self], scalar: Self) {
+        <Self as ShortFieldElement>::mul_add_scalar_slice(output, input, scalar);
+    }
+
     #[inline]
     fn from_base(value: Self) -> Self {
         value
