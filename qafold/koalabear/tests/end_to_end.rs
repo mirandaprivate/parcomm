@@ -62,6 +62,7 @@ fn fixture(shapes: &[Shape]) -> (Parameters, Vec<i16>, Vec<Claim>) {
             interleave_log: 0,
             packed_log: 4,
             terminal_log: 10, query_rf_bits: 100,
+            merged_switches: 0,
         },
     )
     .unwrap();

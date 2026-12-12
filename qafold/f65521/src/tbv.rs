@@ -185,8 +185,20 @@ pub fn evaluate_claims(
 }
 /// Compile matrix queries and a randomized zero-padding check into one TBV.
 pub fn compile(layout: &Layout, claims: &[Claim], transcript: &mut Transcript) -> Result<Query> {
+    compile_slots(layout, claims, transcript, claims.len().checked_next_power_of_two().ok_or("claim count overflow")?)
+}
+
+/// Consume a fixed number of challenges for all shapes under this capacity.
+/// The absent slots have zero value and no buckets.
+pub(crate) fn compile_slots(
+    layout: &Layout,
+    claims: &[Claim],
+    transcript: &mut Transcript,
+    slots: usize,
+) -> Result<Query> {
     validate_claims(layout, claims)?;
-    let batch_point = (0..claims.len().next_power_of_two().ilog2())
+    check(slots.is_power_of_two() && claims.len() <= slots && slots <= 65536, "invalid batch capacity")?;
+    let batch_point = (0..slots.ilog2())
         .map(|_| transcript.challenge(b"batch"))
         .collect::<Vec<_>>();
     let coefficients = (0..claims.len())

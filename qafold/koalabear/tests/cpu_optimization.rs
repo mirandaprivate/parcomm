@@ -6,7 +6,7 @@ use mikros_qafold::ShortBaseField;
 fn recomputation_preserves_complete_parcomm_proof() {
     let shapes = [Shape { rows: 67, cols: 59 }, Shape { rows: 33, cols: 29 }];
     for packed_log in [4, 6] {
-        let config = Config { interleave_log: 0, chunk_log: 10, packed_log, terminal_log: 0, query_rf_bits: 100 };
+        let config = Config { interleave_log: 0, chunk_log: 10, packed_log, terminal_log: 0, query_rf_bits: 100, merged_switches: 0 };
         let parameters = Parameters::new(&shapes, config).unwrap();
         let matrices = shapes.iter().map(|shape| (0..shape.rows * shape.cols)
             .map(|index| index.wrapping_mul(73).wrapping_add(19) as i16).collect()).collect::<Vec<_>>();

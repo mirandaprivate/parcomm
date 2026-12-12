@@ -309,8 +309,29 @@ fn zero_column_runs_preserve_root_opening_and_decide() {
 #[test]
 fn rejects_unsupported_global_shapes_before_setup() {
     assert!(InterleavedPcs::new(38, 128, 32, [0; 32], 32).is_err());
-    assert!(InterleavedPcs::new(37, 64, 32, [0; 32], 32).is_err());
+    assert!(!InterleavedPcs::supports_dimensions(37, 16));
+    for columns in [32, 64, 128] {
+        assert!(InterleavedPcs::supports_dimensions(37, columns));
+    }
     assert!(InterleavedPcs::new(10, 3, 32, [0; 32], 32).is_err());
+}
+
+#[test]
+fn largest_interleaved_column_projection_fits_before_reduction() {
+    // Double one maximal term to emulate the full parallel merge tree
+    // without constructing a 70B instance or its setup.
+    let rows_log = InterleavedPcs::MAX_COLUMN_INPUT_LOG - LANES.ilog2() as usize;
+    let max = B::MODULUS - 1;
+    let value = F::from_coefficients([B::from_u64(max as u64); LANES]);
+    let mut raw: RawLanes = [0; LANES * LANES];
+    accumulate_raw_lanes(&mut raw, &value, &value);
+    for _ in 0..rows_log {
+        raw = merge_raw_lanes(raw, raw);
+    }
+    let rows = 1u64 << rows_log;
+    assert!(raw.iter().all(|&entry| u128::from(entry) == max * max * u128::from(rows)));
+    let expected = F::from_coefficients([B::from_u64(rows); LANES]);
+    assert_eq!(finish_raw_lanes(raw), [expected; LANES]);
 }
 
 #[test]

@@ -1,0 +1,78 @@
+--- a/binius/crates/prover/src/protocols/bitand/mod.rs
++++ b/binius/crates/prover/src/protocols/bitand/mod.rs
+@@ -13,7 +13,7 @@
+ pub fn m4_cpu_level() -> u8 {
+ 	static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+ 	*LEVEL.get_or_init(|| {
+-		let level = std::env::var("PARCOMM_M4_LEVEL").unwrap_or_else(|_| "0".into());
++		let level = std::env::var("PARCOMM_M4_LEVEL").unwrap_or_else(|_| "4".into());
+ 		level.parse().ok().filter(|v| *v <= 4).expect("PARCOMM_M4_LEVEL must be 0..4")
+ 	})
+ }
+--- a/binius/crates/spartan-prover/src/wrapper/zk_wrapped_prover_channel.rs
++++ b/binius/crates/spartan-prover/src/wrapper/zk_wrapped_prover_channel.rs
+@@ -112,7 +112,7 @@
+ 	) -> Self {
+ 		// The schedule is public. The verifier view owns the prover's existing
+ 		// padded system, so the replay can read it without copying the circuit.
+-		let borrow = std::env::var("PARCOMM_BORROW_SCHEDULE").as_deref() == Ok("1");
++		let borrow = std::env::var("PARCOMM_BORROW_SCHEDULE").as_deref().unwrap_or("1") == "1";
+ 		let profile = std::env::var("PARCOMM_OUTER_CHIP_PROFILE").as_deref() == Ok("1");
+ 		let start = profile.then(std::time::Instant::now);
+ 		let outer_schedule = if borrow {
+--- a/binius/crates/prover/src/fold_word/gfni.rs
++++ b/binius/crates/prover/src/fold_word/gfni.rs
+@@ -17,7 +17,7 @@
+ 		static REQUESTED: OnceLock<bool> = OnceLock::new();
+ 		if weights.len() < 32
+ 			|| TypeId::of::<F>() != TypeId::of::<G>()
+-			|| !*REQUESTED.get_or_init(|| std::env::var("PARCOMM_GFNI").as_deref() == Ok("1"))
++			|| !*REQUESTED.get_or_init(|| std::env::var("PARCOMM_GFNI").as_deref().unwrap_or("1") == "1")
+ 			|| !(is_x86_feature_detected!("gfni")
+ 				&& is_x86_feature_detected!("avx512f")
+ 				&& is_x86_feature_detected!("avx512bw")
+--- a/binius/crates/iop-prover/src/fri/encode.rs
++++ b/binius/crates/iop-prover/src/fri/encode.rs
+@@ -152,7 +152,7 @@
+     // The independent mask and the separate query pads are unchanged.
+     static DIRECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     if params.rs_code().log_inv_rate() == 1 && log_len >= P::LOG_WIDTH
+-        && *DIRECT.get_or_init(|| std::env::var("PARCOMM_DIRECT_FRI").as_deref()==Ok("1"))
++        && *DIRECT.get_or_init(|| std::env::var("PARCOMM_DIRECT_FRI").as_deref().unwrap_or("1") == "1")
+     {
+         let rs = ReedSolomonCode::<F>::new(oracle_log_dim,1);
+         assert_eq!(ntt.subspace(rs.log_len()),rs.subspace());
+--- a/binius/crates/math/src/ntt/neighbors_last.rs
++++ b/binius/crates/math/src/ntt/neighbors_last.rs
+@@ -89,7 +89,7 @@
+     // Never cross the skipped layers, packed tail or cache base case.
+     static FUSE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+     if layer==layer_range.start && layer+2<=layer_range.end && log_d>=log_base_len+2
+-        && *FUSE.get_or_init(||std::env::var("PARCOMM_FUSE_NTT").as_deref()==Ok("1"))
++        && *FUSE.get_or_init(||std::env::var("PARCOMM_FUSE_NTT").as_deref().unwrap_or("1") == "1")
+     {
+         static NOTE: std::sync::Once=std::sync::Once::new();
+         NOTE.call_once(|| if std::env::var("PARCOMM_OUTER_CHIP_PROFILE").as_deref()==Ok("1") {
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/outer_merkle.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/outer_merkle.rs
+@@ -88,9 +88,7 @@
+     pub(crate) fn new(transcript: &'a mut Transcript, recompute: bool) -> Self {
+         let budget = if recompute {
+             std::env::var("PARCOMM_OUTER_TREE_CACHE_BYTES")
+-                .ok()
+-                .and_then(|s| s.parse().ok())
+-                .unwrap_or(0)
++                .map_or(32 << 20, |s| s.parse().unwrap_or(0))
+         } else {
+             0
+         };
+@@ -113,8 +111,7 @@
+             recompute,
+             cache_remaining: budget,
+             cut_log: std::env::var("PARCOMM_CUT_LOG")
+-                .ok()
+-                .and_then(|x| x.parse().ok())
++                .map_or(Some(12), |x| x.parse().ok())
+                 .filter(|&x| (3..=18).contains(&x)),
+             profile: profile.then(|| TreeProfile {
+                 budget,

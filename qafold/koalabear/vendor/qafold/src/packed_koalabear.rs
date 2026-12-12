@@ -32,8 +32,8 @@ const PARALLEL_THRESHOLD: usize = 1 << 12;
 const CACHE_TILE_LOG: usize = 10;
 const CACHE_TILE: usize = 1 << CACHE_TILE_LOG;
 
-// A lane accumulator contains at most 2^28 products of canonical prime-field
-// coefficients. Its maximum is 2^28 * (2130706433-1)^2 < 2^90, including parallel merges.
+// The largest interleaved column contributes 2^30 coefficient products
+// per lane. Even after parallel merges, 2^30 * (2130706433-1)^2 < 2^92.
 type RawLanes = [u128; 16];
 
 pub struct PackedPcs {

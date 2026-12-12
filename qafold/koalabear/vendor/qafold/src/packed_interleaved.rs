@@ -12,11 +12,13 @@ use super::*;
 use crate::qafold_short_pc::ShortQaStreamedCache;
 
 const MAGIC: &[u8; 8] = b"QAINTLV1";
+const MERGED_MAGIC: &[u8; 8] = b"QAMERGE1";
 const LANES: usize = BATCH_LANES;
 
 pub struct InterleavedPcs {
     inner: PackedPcs,
     columns: usize,
+    merged: bool,
 }
 pub struct InterleavedData {
     root: ShortQaFoldCommitment,
@@ -44,6 +46,20 @@ impl InterleavedProof {
 }
 
 impl InterleavedPcs {
+    /// Common limit for both packed fields, in base-field entries per column.
+    /// Projection accumulates one product per packed row, including parallel
+    /// merges. Four lanes give at most 2^30 rows, eight lanes at most 2^29:
+    /// 2^30 * 2130706432^2 < 2^92 (u128), 2^29 * 65520^2 < 2^61 (u64).
+    pub const MAX_COLUMN_INPUT_LOG: usize = 30 + 2;
+
+    fn supports_dimensions(log_n: usize, columns: usize) -> bool {
+        (10..=37).contains(&log_n)
+            && (2..=128).contains(&columns)
+            && columns.is_power_of_two()
+            && (LANES.ilog2() as usize..=Self::MAX_COLUMN_INPUT_LOG)
+                .contains(&(log_n - columns.ilog2() as usize))
+    }
+
     pub fn new(
         log_n: usize,
         columns: usize,
@@ -51,15 +67,33 @@ impl InterleavedPcs {
         seed: [u8; 32],
         terminal_message_limit: usize,
     ) -> Result<Self, Error> {
-        let packing_log = LANES.ilog2() as usize;
-        // Per-column delayed-reduction bounds are exactly the old 2^30-input
-        // bounds; the full matrix may have 2^37 base-field entries.
-        if !(10..=37).contains(&log_n)
-            || !(2..=128).contains(&columns)
-            || !columns.is_power_of_two()
-            || columns > (1usize << (log_n - packing_log))
-            || log_n - columns.ilog2() as usize > 30
+        if terminal_message_limit > 65536 { return Err(Error::EncodingError); }
+        Self::build(log_n, columns, security_bits, seed, terminal_message_limit, 0)
+    }
+
+    /// One joint opening with one or two direct switches. Each switch
+    /// reduces both the folded witness and the current generator claim.
+    pub fn new_merged(
+        log_n: usize, columns: usize, security_bits: usize, seed: [u8; 32],
+        terminal_message_limit: usize, switches: usize,
+    ) -> Result<Self, Error> {
+        if !Self::supports_dimensions(log_n, columns)
+            || !(1..=2).contains(&switches)
+            || !(2..=1 << if switches == 1 { 21 } else { 16 }).contains(&terminal_message_limit)
+            || terminal_message_limit.checked_mul(LANES * columns.pow(1 + switches as u32))
+                != Some(1usize << log_n)
         {
+            return Err(Error::InvalidParameters("invalid merged QA switch dimensions".into()));
+        }
+        Self::build(log_n, columns, security_bits, seed, terminal_message_limit, switches)
+    }
+
+    fn build(
+        log_n: usize, columns: usize, security_bits: usize, seed: [u8; 32],
+        terminal_message_limit: usize, switches: usize,
+    ) -> Result<Self, Error> {
+        let packing_log = LANES.ilog2() as usize;
+        if !Self::supports_dimensions(log_n, columns) {
             return Err(Error::InvalidParameters(
                 "interleave dimensions or accumulator bound".into(),
             ));
@@ -74,6 +108,9 @@ impl InterleavedPcs {
         .with_terminal_message_limit(terminal_message_limit)?;
         let (pp, setup) = pc.setup(&mut StdRng::from_seed(seed))?;
         pc.validate_setup_commitments(&pp, &setup)?;
+        if switches != 0 && pp.sequence.codes().len() != 1 + switches {
+            return Err(Error::InvalidParameters("invalid switch depth".into()));
+        }
         Ok(Self {
             inner: PackedPcs {
                 log_n,
@@ -82,6 +119,7 @@ impl InterleavedPcs {
                 setup,
             },
             columns,
+            merged: switches != 0,
         })
     }
     pub fn parameter_digest(&self) -> [u8; 32] {
@@ -312,28 +350,32 @@ impl InterleavedPcs {
         let start = Instant::now();
         let column = |index, output: &mut [F]| self.boolean_column(index, output, &source);
         let row_block = |first, width, output: &mut [F]| self.row_block(first, width, output, &source);
-        let (actual, opening, reduction) = if data.full_recompute {
-            self.inner.pc.open_boolean_rows_full_with_reduction(
-                &self.inner.pp, &data.root, &native_point, column, row_block)?
-        } else { self.inner.pc.open_boolean_rows_with_reduction(
-            &self.inner.pp,
-            &data.root,
-            &native_point,
-            data.cache.take(),
-            column,
-            row_block,
-        )? };
-        if actual != final_value || !reduction.ok {
-            return Err(Error::InvalidCommitment);
-        }
-        let native_opening_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let start = Instant::now();
-        let decide = self
-            .inner
-            .pc
-            .prove_decide(&self.inner.pp, &self.inner.setup, &reduction)?;
-        let decide_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let mut wire = MAGIC.to_vec();
+        let (opening, first_root, decide, native_opening_ms, decide_ms) = if self.merged {
+            let (actual, opening, root, merged) = self.inner.pc.open_boolean_rows_single_switch(
+                &self.inner.pp, &self.inner.setup, &data.root, &native_point,
+                data.cache.take(), column, row_block, data.full_recompute,
+            )?;
+            if actual != final_value { return Err(Error::InvalidCommitment); }
+            // Charge the whole joint proof to native opening. There is no
+            // standalone Decide pass in this mode.
+            (opening, Some(root), merged, start.elapsed().as_secs_f64() * 1000.0, 0.0)
+        } else {
+            let (actual, opening, reduction) = if data.full_recompute {
+                self.inner.pc.open_boolean_rows_full_with_reduction(
+                    &self.inner.pp, &data.root, &native_point, column, row_block)?
+            } else {
+                self.inner.pc.open_boolean_rows_with_reduction(
+                    &self.inner.pp, &data.root, &native_point, data.cache.take(), column, row_block)?
+            };
+            if actual != final_value || !reduction.ok {
+                return Err(Error::InvalidCommitment);
+            }
+            let opening_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let start = Instant::now();
+            let decide = self.inner.pc.prove_decide(&self.inner.pp, &self.inner.setup, &reduction)?;
+            (opening, None, decide, opening_ms, start.elapsed().as_secs_f64() * 1000.0)
+        };
+        let mut wire = if self.merged { MERGED_MAGIC } else { MAGIC }.to_vec();
         put_field(&mut wire, claimed_value)?;
         for &value in &evaluations {
             put_field(&mut wire, value)?;
@@ -348,6 +390,7 @@ impl InterleavedPcs {
         }
         put_field(&mut wire, final_value)?;
         put_part(&mut wire, &opening.to_bytes()?);
+        if let Some(root) = first_root { wire.extend_from_slice(&root); }
         put_part(&mut wire, &decide.to_bytes()?);
         if wire.len() > MAX_PROOF_BYTES {
             return Err(Error::EncodingError);
@@ -381,7 +424,8 @@ impl InterleavedPcs {
         let low = equality_table(&point[point.len() - lane_log..]);
         let high = equality_table(&point[..split]);
         let mut reader = Reader(bytes);
-        if reader.take(8)? != MAGIC || reader.field()? != claimed_value {
+        let magic = if self.merged { MERGED_MAGIC } else { MAGIC };
+        if reader.take(8)? != magic || reader.field()? != claimed_value {
             return Err(Error::InvalidCommitment);
         }
         let mut evaluations = [F::zero(); LANES];
@@ -425,11 +469,20 @@ impl InterleavedPcs {
             return Err(Error::InvalidCommitment);
         }
         let opening = ShortQaFoldOpeningProof::<F>::from_bytes(reader.part()?)?;
+        let first_root = if self.merged {
+            Some(<[u8; 32]>::try_from(reader.take(32)?).map_err(|_| Error::InvalidCommitment)?)
+        } else { None };
         let decide = ShortQaDecideProof::<F>::from_bytes(reader.part()?)?;
         if !reader.0.is_empty() {
             return Err(Error::InvalidCommitment);
         }
         let native_point = native_point(challenge, split, &reduced_point);
+        if let Some(first_root) = first_root {
+            return if self.inner.pc.verify_single_switch(
+                &self.inner.pp, &self.inner.setup, root, &native_point, final_value,
+                &opening, &first_root, &decide,
+            )? { Ok(()) } else { Err(Error::InvalidCommitment) };
+        }
         let pending = self.inner.pc.verify_opening_reduction(
             &self.inner.pp,
             root,

@@ -403,7 +403,11 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
     }
 
     pub fn with_terminal_message_limit(mut self, limit: usize) -> Result<Self, Error> {
-        if limit > 65536 || (limit != 0 && !limit.is_power_of_two()) {
+        let single_switch = B::EXTENSION_DEGREE == 1
+            && self.extension_columns.checked_mul(self.extension_columns)
+                .and_then(|n| n.checked_mul(limit)) == Some(self.n_witness);
+        if limit > (1 << 21) || (limit > 65536 && !single_switch)
+            || (limit != 0 && !limit.is_power_of_two()) {
             return Err(Error::InvalidParameters("terminal message limit".into()));
         }
         self.terminal_message_limit = limit;

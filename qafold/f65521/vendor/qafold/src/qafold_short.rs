@@ -1802,7 +1802,12 @@ impl<B: ShortBaseField> ShortQaFold<B> {
         witness_size: usize, extension_columns: usize, top_index: usize,
         recursive_index: usize, seed: [u8; 32], terminal_message_limit: usize,
     ) -> Result<Self, Error> {
-        if terminal_message_limit > 65536
+        // A two-code packed profile may need a larger direct terminal.
+        // Limit this exception to exactly one switch, including on malformed inputs.
+        if (terminal_message_limit > 65536
+            && (terminal_message_limit > (1 << 21) || B::EXTENSION_DEGREE != 1
+                || extension_columns.checked_mul(extension_columns)
+                    .and_then(|n| n.checked_mul(terminal_message_limit)) != Some(witness_size)))
             || (terminal_message_limit != 0 && !terminal_message_limit.is_power_of_two()) {
             return Err(Error::EncodingError);
         }

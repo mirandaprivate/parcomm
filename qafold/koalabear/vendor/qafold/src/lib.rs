@@ -12,6 +12,8 @@ pub mod qafold_short;
 pub mod qafold_short_pc;
 
 pub use full_extension::{FullPrime65521Ext8, FullQaFoldPC};
+// The public geometry planner uses the same sampling rule as ShortQaCode.
+pub use brakefold::queries_for_relative_distance;
 pub use qafold_short::{
     Prime65521, Prime65521Ext8, ShortBaseField, ShortExtensionField, ShortFieldElement,
 };

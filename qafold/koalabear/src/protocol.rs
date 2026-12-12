@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub chunk_log: usize,
     /// 0 reads historical chunked commitments; 1..=7 selects one global root.
@@ -26,6 +27,9 @@ pub struct Config {
     /// Zero selects the legacy tail. Missing fields in old JSON preserve that profile.
     #[serde(default, skip_serializing_if = "legacy_terminal")]
     pub terminal_log: usize,
+    /// Number of joint opening and generator-check switches. Zero uses the legacy proof.
+    #[serde(default, skip_serializing_if = "legacy_terminal")]
+    pub merged_switches: usize,
 }
 fn legacy_terminal(value: &usize) -> bool { *value == 0 }
 impl Default for Config {
@@ -36,6 +40,7 @@ impl Default for Config {
             packed_log: 4,
             query_rf_bits: 100,
             terminal_log: 10,
+            merged_switches: 0,
         }
     }
 }
@@ -53,6 +58,77 @@ pub struct Parameters {
     pcs: Option<PackedPcs>,
     interleaved: Option<InterleavedPcs>,
     pub block_len: usize,
+    hidden: Option<HiddenInstance>,
+}
+
+/// Only upper bounds are public. The exact layout remains in the native
+/// witness bundle and must be checked again inside the outer relation.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiddenCapacity {
+    pub slots: usize,
+    pub dimension_log: usize,
+    pub logical_log: usize,
+    pub max_entries: usize,
+}
+
+impl HiddenCapacity {
+    fn constrain(&self, layout: &mut Layout, config: &Config) -> Result<()> {
+        check(
+            self.slots.is_power_of_two()
+                && (2..=65536).contains(&self.slots)
+                && (4..=30).contains(&self.dimension_log)
+                && (10..=37).contains(&self.logical_log)
+                && (1..=1usize << self.logical_log).contains(&self.max_entries)
+                && (1..=7).contains(&config.interleave_log)
+                && self.logical_log <= InterleavedPcs::MAX_COLUMN_INPUT_LOG + config.interleave_log
+                && config.terminal_log != 0,
+            "invalid hidden capacity or interleaved configuration",
+        )?;
+        let logical = 1usize << self.logical_log;
+        if config.merged_switches != 0 {
+            // The initial interleaving and each subsequent code switch
+            // divide the row count by the column count. Pack only once.
+            let packing_log = B::EXTENSION_DEGREE.ilog2() as usize;
+            let max_terminal = if config.merged_switches == 1 { 21 } else { 16 };
+            check(
+                config.merged_switches <= 2
+                    && (1..=max_terminal).contains(&config.terminal_log)
+                    && self.logical_log == packing_log
+                        + (1 + config.merged_switches) * config.interleave_log
+                        + config.terminal_log,
+                "merged QAFold switch count or terminal size does not match hidden capacity",
+            )?;
+        }
+        let rounded_bound = (self.max_entries as u128 * 256).div_ceil(225);
+        check(
+            rounded_bound.next_power_of_two() == logical as u128
+                && self.max_entries as u128 <= (self.slots as u128) << (2 * self.dimension_log),
+            "hidden capacity inconsistent with entry bound",
+        )?;
+        check(
+            layout.shapes.len() <= self.slots && layout.logical <= logical,
+            "layout exceeds hidden capacity",
+        )?;
+        let dimension = 1usize << self.dimension_log;
+        let mut remaining = self.max_entries;
+        for shape in &layout.shapes {
+            check(
+                shape.rows <= dimension && shape.cols <= dimension,
+                "matrix dimension exceeds hidden capacity",
+            )?;
+            let entries = shape.rows.checked_mul(shape.cols).ok_or("matrix size overflow")?;
+            remaining = remaining.checked_sub(entries).ok_or("entry count exceeds hidden capacity")?;
+        }
+        layout.logical = logical;
+        Ok(())
+    }
+}
+
+struct HiddenInstance {
+    slots: usize,
+    merged_switches: usize,
+    records: Option<(Vec<u8>, Vec<u8>)>,
 }
 pub struct Committed {
     pub statement: Commitment,
@@ -119,27 +195,62 @@ impl Proof {
 }
 impl Parameters {
     pub fn new(shapes: &[Shape], config: Config) -> Result<Self> {
+        Self::build(shapes, config, None)
+    }
+    pub fn new_hidden(shapes: &[Shape], config: Config, capacity: HiddenCapacity) -> Result<Self> {
+        Self::build(shapes, config, Some(capacity))
+    }
+    fn build(shapes: &[Shape], config: Config, capacity: Option<HiddenCapacity>) -> Result<Self> {
         check(
             (10..=30).contains(&config.chunk_log)
                 && (1..=6).contains(&config.packed_log)
                 && (32..=120).contains(&config.query_rf_bits)
-                && config.terminal_log <= 16
+                && (config.merged_switches == 1 || config.terminal_log <= 16)
                 && config.interleave_log <= 7,
             "invalid ParComm config",
         )?;
-        let layout = Layout::new(shapes)?;
+        check(
+            config.merged_switches == 0 || capacity.is_some(),
+            "merged switches require hidden capacity",
+        )?;
+        let mut layout = Layout::new(shapes)?;
+        if let Some(capacity) = capacity {
+            capacity.constrain(&mut layout, &config)?;
+        }
+        let hidden = capacity.map(|c| HiddenInstance {
+            slots: c.slots,
+            merged_switches: config.merged_switches,
+            records: None,
+        });
         let limit = if config.terminal_log == 0 { 0 } else { 1usize << config.terminal_log };
         if config.interleave_log != 0 {
-            let pcs = InterleavedPcs::new(layout.logical.ilog2() as usize,
-                1usize << config.interleave_log, config.query_rf_bits, [0x51;32], limit)?;
-            return Ok(Self { block_len: layout.logical, layout, config,
+            let log_n = layout.logical.ilog2() as usize;
+            let columns = 1usize << config.interleave_log;
+            let pcs = if config.merged_switches == 0 {
+                InterleavedPcs::new(log_n, columns, config.query_rf_bits, [0x51; 32], limit)?
+            } else {
+                InterleavedPcs::new_merged(
+                    log_n, columns, config.query_rf_bits, [0x51; 32], limit, config.merged_switches,
+                )?
+            };
+            return Ok(Self { block_len: layout.logical, layout, config, hidden,
                 pcs: None, interleaved: Some(pcs) });
         }
         let chunk_log = config.chunk_log.min(layout.logical.ilog2() as usize);
         let block_len = 1usize << chunk_log;
         check(layout.logical / block_len <= 128, "at most 128 legacy PCS blocks are supported")?;
         let pcs = PackedPcs::new_with_terminal_limit(chunk_log, 32, config.query_rf_bits, [0x51;32], limit)?;
-        Ok(Self { layout, config, pcs: Some(pcs), interleaved: None, block_len })
+        Ok(Self { layout, config, pcs: Some(pcs), interleaved: None, block_len, hidden })
+    }
+
+    /// Use the exact external encodings for both proving and native self-check.
+    /// Only the outer verifier proves these commitments match the private data.
+    pub fn bind_hidden_records(&mut self, prior: Vec<u8>, claims: Vec<u8>) -> Result<()> {
+        let hidden = self.hidden.as_mut().ok_or("hidden capacity required")?;
+        check(hidden.records.is_none(), "hidden records already bound")?;
+        check(!prior.is_empty() && !claims.is_empty(), "empty hidden record")?;
+        hidden.records = Some((prior, claims));
+        Ok(())
     }
     fn parameter_digest(&self) -> [u8;32] {
         if let Some(pcs) = &self.interleaved { pcs.parameter_digest() }
@@ -236,6 +347,7 @@ impl Parameters {
         check(
             statement.version == if self.interleaved.is_some() { 3 } else { 2 }
                 && statement.config == self.config
+                && self.config.merged_switches == self.hidden.as_ref().map_or(0, |h| h.merged_switches)
                 && statement.shapes == self.layout.shapes
                 && statement.parameter_digest == self.parameter_digest()
                 && statement.roots.len() == self.layout.logical / self.block_len,
@@ -243,15 +355,27 @@ impl Parameters {
         )?;
         tbv::validate_claims(&self.layout, claims)?;
         let mut transcript = Transcript::new();
-        transcript.object(b"collection", statement)?;
-        transcript.object(b"claims", &claims)?;
+        if let Some(hidden) = &self.hidden {
+            let (prior, expected) = hidden.records.as_ref().ok_or("missing hidden commitments")?;
+            transcript.bytes(b"hidden-collection-v1", prior);
+            transcript.bytes(b"hidden-claims-v1", expected);
+        } else {
+            transcript.object(b"collection", statement)?;
+            transcript.object(b"claims", &claims)?;
+        }
         Ok(transcript)
+    }
+    fn query(&self, claims: &[Claim], transcript: &mut Transcript) -> Result<tbv::Query> {
+        match &self.hidden {
+            Some(hidden) => tbv::compile_slots(&self.layout, claims, transcript, hidden.slots),
+            None => tbv::compile(&self.layout, claims, transcript),
+        }
     }
     pub fn prove(&self, committed: Committed, claims: &[Claim]) -> Result<(Proof, ProverProfile)> {
         let mut profile = ProverProfile::default();
         let start = Instant::now();
         let mut transcript = self.transcript(&committed.statement, claims)?;
-        let query = tbv::compile(&self.layout, claims, &mut transcript)?;
+        let query = self.query(claims, &mut transcript)?;
         profile.conversion_seconds = start.elapsed().as_secs_f64();
         let start = Instant::now();
         let (eo, terminal, timings) = eo::prove(
@@ -328,7 +452,7 @@ impl Parameters {
         let start = Instant::now();
         let mut transcript = self.transcript(statement, claims)?;
         check(proof.openings.len() == 1, "PCS opening count")?;
-        let query = tbv::compile(&self.layout, claims, &mut transcript)?;
+        let query = self.query(claims, &mut transcript)?;
         let terminal = eo::verify(
             &proof.eo,
             self.layout.logical,
@@ -387,6 +511,181 @@ fn opening_context(state: [u8; 32], block: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn hidden_capacity() -> HiddenCapacity {
+        HiddenCapacity {
+            slots: 2,
+            dimension_log: 5,
+            logical_log: 10,
+            max_entries: 900,
+        }
+    }
+
+    #[test]
+    fn hidden_capacity_enforces_all_public_bounds() {
+        let cap = hidden_capacity();
+        let config = Config::default();
+        let shape = Shape { rows: 3, cols: 5 };
+        let layout = Layout::new(&[shape]).unwrap();
+        for invalid in [
+            HiddenCapacity { slots: 1, ..cap },
+            HiddenCapacity { slots: 3, ..cap },
+            HiddenCapacity { dimension_log: 3, ..cap },
+            HiddenCapacity { dimension_log: 4, ..cap }, // 2 x 16 x 16 < 900
+            HiddenCapacity { max_entries: 901, ..cap }, // upper bound rounds to 2048
+            HiddenCapacity { max_entries: 0, ..cap },
+            HiddenCapacity { logical_log: 13, ..cap },
+        ] {
+            assert!(invalid.constrain(&mut layout.clone(), &config).is_err());
+        }
+        for invalid in [
+            vec![shape; 3],
+            vec![Shape { rows: 33, cols: 1 }],
+            vec![Shape { rows: 1, cols: 33 }],
+            vec![Shape { rows: 30, cols: 30 }, Shape { rows: 1, cols: 1 }],
+        ] {
+            assert!(cap.constrain(&mut Layout::new(&invalid).unwrap(), &config).is_err());
+        }
+        let mut exact = Layout::new(&[Shape { rows: 30, cols: 30 }]).unwrap();
+        cap.constrain(&mut exact, &config).unwrap();
+        let mut enlarged = layout;
+        HiddenCapacity { dimension_log: 7, logical_log: 13, max_entries: 7200, ..cap }
+            .constrain(&mut enlarged, &config)
+            .unwrap();
+        assert_eq!(enlarged.logical, 8192);
+    }
+
+    #[test]
+    fn merged_switches_are_opt_in_and_preserve_legacy_encodings() {
+        let old = r#"{"chunk_log":30,"interleave_log":7,"packed_log":4,"query_rf_bits":100,"terminal_log":10}"#;
+        let config = Config::default();
+        assert_eq!(serde_json::from_str::<Config>(old).unwrap(), config);
+        assert_eq!(serde_json::to_string(&config).unwrap(), old);
+        assert_eq!(
+            bincode::serialize(&config).unwrap(),
+            bincode::serialize(&[30usize, 7, 4, 100, 10]).unwrap()
+        );
+        let switched = Config { merged_switches: 2, ..config };
+        let json = serde_json::to_string(&switched).unwrap();
+        assert!(json.ends_with(r#","merged_switches":2}"#));
+        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), switched);
+    }
+
+    #[test]
+    fn merged_switches_require_exact_hidden_geometry() {
+        let capacity = hidden_capacity();
+        let shapes = [Shape { rows: 3, cols: 5 }];
+        let packing_log = B::EXTENSION_DEGREE.ilog2() as usize;
+        for merged_switches in [1, 2] {
+            let config = Config {
+                merged_switches,
+                interleave_log: 1,
+                terminal_log: capacity.logical_log - packing_log - (1 + merged_switches),
+                ..Config::default()
+            };
+            assert!(Parameters::new(&shapes, config.clone()).is_err());
+            for (interleave_log, terminal_log) in [
+                (0, config.terminal_log),
+                (8, config.terminal_log),
+                (1, 0),
+                (1, config.terminal_log - 1),
+                (1, config.terminal_log + 1),
+                (1, usize::MAX),
+            ] {
+                let invalid = Config { interleave_log, terminal_log, ..config.clone() };
+                assert!(Parameters::new_hidden(&shapes, invalid, capacity).is_err());
+            }
+            // Check the 8B and 70B geometry without allocating model-scale parameters.
+            for logical_log in [33, 37] {
+                let cap = HiddenCapacity {
+                    dimension_log: 20,
+                    logical_log,
+                    max_entries: 225usize << (logical_log - 8),
+                    ..capacity
+                };
+                let profile = Config {
+                    merged_switches,
+                    terminal_log: logical_log - packing_log - (1 + merged_switches) * 7,
+                    ..Config::default()
+                };
+                cap.constrain(&mut Layout::new(&shapes).unwrap(), &profile).unwrap();
+            }
+        }
+        for merged_switches in [3, usize::MAX] {
+            let invalid = Config { merged_switches, ..Config::default() };
+            assert!(Parameters::new_hidden(&shapes, invalid, capacity).is_err());
+        }
+    }
+
+    #[test]
+    fn merged_switches_bind_the_selected_proof_mode() {
+        let capacity = hidden_capacity();
+        let shapes = [Shape { rows: 3, cols: 5 }];
+        let points = [(vec![F::from_u64(3); 2], vec![F::from_u64(7); 3])];
+        for merged_switches in [1, 2] {
+            let config = Config {
+                merged_switches,
+                interleave_log: 1,
+                terminal_log: capacity.logical_log - B::EXTENSION_DEGREE.ilog2() as usize
+                    - (1 + merged_switches),
+                ..Config::default()
+            };
+            let legacy = Config { merged_switches: 0, ..config.clone() };
+            let mut params = Parameters::new_hidden(&shapes, config, capacity).unwrap();
+            let mut previous = Parameters::new_hidden(&shapes, legacy, capacity).unwrap();
+            for p in [&mut params, &mut previous] {
+                p.bind_hidden_records(b"prior".to_vec(), b"claims".to_vec()).unwrap();
+            }
+            let values = params.layout.encode(&[vec![2; 15]]).unwrap();
+            let claims = tbv::evaluate_claims(&params.layout, &values, &points).unwrap();
+            let old_statement = previous.commit(values.clone()).unwrap().statement;
+            let committed = params.commit_recomputed(values).unwrap();
+            let statement = committed.statement.clone();
+            let (proof, _) = params.prove(committed, &claims).unwrap();
+            params.verify(&statement, &claims, &proof).unwrap();
+            assert!(previous.verify(&old_statement, &claims, &proof).is_err());
+            let mut altered = statement.clone();
+            altered.config.merged_switches = 3 - merged_switches;
+            assert!(params.verify(&altered, &claims, &proof).is_err());
+            params.config.merged_switches = altered.config.merged_switches;
+            assert!(params.verify(&altered, &claims, &proof).is_err());
+        }
+    }
+
+    #[test]
+    fn hidden_self_check_binds_record_bytes_and_fixed_slots() {
+        let mut params = Parameters::new_hidden(
+            &[Shape { rows: 3, cols: 5 }],
+            Config { interleave_log: 1, terminal_log: 6, ..Config::default() },
+            hidden_capacity(),
+        ).unwrap();
+        let values = params.layout.encode(&[vec![2; 15]]).unwrap();
+        let points = [(vec![F::from_u64(3); 2], vec![F::from_u64(7); 3])];
+        let claims = tbv::evaluate_claims(&params.layout, &values, &points).unwrap();
+        let committed = params.commit(values).unwrap();
+        let statement = committed.statement.clone();
+        assert!(params.transcript(&statement, &claims).is_err());
+        params.bind_hidden_records(b"prior".to_vec(), b"claims".to_vec()).unwrap();
+        assert!(params.bind_hidden_records(vec![1], vec![2]).is_err());
+        let mut transcript = params.transcript(&statement, &claims).unwrap();
+        let mut expected = Transcript::new();
+        expected.bytes(b"hidden-collection-v1", b"prior");
+        expected.bytes(b"hidden-claims-v1", b"claims");
+        let expected_weight = F::one() - expected.challenge(b"batch");
+        assert_eq!(
+            params.query(&claims, &mut transcript).unwrap().claim,
+            expected_weight * claims[0].value.field().unwrap()
+        );
+        let (proof, _) = params.prove(committed, &claims).unwrap();
+        params.verify(&statement, &claims, &proof).unwrap();
+        for records in [
+            (b"prior ".to_vec(), b"claims".to_vec()),
+            (b"prior".to_vec(), b"claims ".to_vec()),
+        ] {
+            params.hidden.as_mut().unwrap().records = Some(records);
+            assert!(params.verify(&statement, &claims, &proof).is_err());
+        }
+    }
+
     #[test]
     fn padding_is_a_proved_predicate_not_only_a_local_check() {
         let params = Parameters::new(&[Shape { rows: 31, cols: 31 }], Config::default()).unwrap();

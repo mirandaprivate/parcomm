@@ -1,0 +1,6 @@
+1fb99ba5c80e607c325a87ff96c995eeb7f0c4c4b239cc4f34effe6a61edfedd  binius/crates/prover/src/protocols/bitand/mod.rs
+d0aa5b54dcc838778be592f26ff73de8b9f8ecf74dc8510219a097f44c777d58  binius/crates/spartan-prover/src/wrapper/zk_wrapped_prover_channel.rs
+e187f4548af620fc038470afcfe655094bab99a9c5647fecd6cd103bb380edad  binius/crates/prover/src/fold_word/gfni.rs
+26664f00bd992faafeb159b2fc66020493c00f5eabcb270d2428d83a914035c6  binius/crates/iop-prover/src/fri/encode.rs
+d523d0e58577559f554be2981e56e9b522232cc188e9c7c6e67f5f180ccdaa98  binius/crates/math/src/ntt/neighbors_last.rs
+d58047614ab3cbfc8a9d048b188a5b6c203741b8c0df241ff4b91f877c4dd697  benchmarks/qafold/repeated_r1cs_wrap/src/outer_merkle.rs

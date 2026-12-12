@@ -10,9 +10,16 @@ const WORK_COLUMNS: usize = 8;
 
 fn work_columns<B>(rows: usize, columns: usize) -> Result<usize, Error> {
     if rows == 0 || columns == 0 { return Err(Error::EncodingError); }
-    let width = columns.min(WORK_COLUMNS);
-    rows.checked_mul(width).and_then(|entries| entries.checked_mul(core::mem::size_of::<B>()))
-        .ok_or(Error::EncodingError)?;
+    // Narrow interleaves have more rows. Bound this transient allocation by
+    // the previous 70B / KoalaBear 128-column workspace (64 GiB). This is
+    // not a cap on the row states, generator, input or total process RSS.
+    let column_bytes = rows.checked_mul(core::mem::size_of::<B>()).ok_or(Error::EncodingError)?;
+    let mut width = columns.min(WORK_COLUMNS);
+    while (column_bytes as u128) * width as u128 > 1u128 << 36 {
+        if width <= 1 { return Err(Error::EncodingError); }
+        width /= 2;
+    }
+    column_bytes.checked_mul(width).ok_or(Error::EncodingError)?;
     Ok(width)
 }
 
@@ -91,6 +98,18 @@ pub struct ShortQaStreamedCache {
     rows: usize,
     columns: usize,
     profile: [u8; 32],
+}
+
+/// Common streaming front end, before choosing how to discharge the two
+/// claims produced by the top round. The transcript has already bound the
+/// first carry root (or the terminal vector for a one-code sequence).
+pub(super) struct StreamedTop<B: ShortBaseField> {
+    pub(super) claimed_value: B::Extension,
+    pub(super) transcript: ShortTranscriptWriter<B>,
+    pub(super) top_round: ShortQaBaseRound<B>,
+    pub(super) terminal: Option<Vec<B::Extension>>,
+    pub(super) reduction: VerifiedRound<B::Extension>,
+    pub(super) prepared: Option<PreparedExtensionRound<B>>,
 }
 
 impl<B: ShortBaseField> ShortQaFoldPC<B> {
@@ -392,6 +411,22 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync,
         R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
     {
+        let top = self.stream_top(pp, commitment, point, cache, column, row_block,
+            boolean_columns, full_matrix, ShortTranscriptWriter::new())?;
+        self.finish_opening(pp, top.claimed_value, top.transcript, top.top_round,
+            top.terminal, top.reduction, top.prepared)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn stream_top<T, R>(
+        &self, pp: &ShortQaFoldParameters<B>, commitment: &ShortQaFoldCommitment,
+        point: &[B::Extension], cache: Option<ShortQaStreamedCache>, column: T, row_block: R,
+        boolean_columns: bool, full_matrix: bool, mut transcript: ShortTranscriptWriter<B>,
+    ) -> Result<StreamedTop<B>, Error>
+    where
+        T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync,
+        R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
+    {
         validate_parameters(self, pp)?;
         let code = pp.sequence.top_code()?;
         let rows = code.message_len();
@@ -446,7 +481,6 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         #[cfg(feature = "profile-encoding")]
         eprintln!("STREAM_OPEN opening_vector_s={:.9}", started.elapsed().as_secs_f64());
         let claimed_value = inner_product(&opening_vector, &column_weights)?;
-        let mut transcript = ShortTranscriptWriter::<B>::new();
         transcript.absorb_digest(b"parameters", &pp.parameter_digest);
         transcript.absorb_digest(b"commitment", &commitment.root);
         transcript.absorb_extensions(b"point", point)?;
@@ -583,17 +617,14 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             &sampled_values,
             &mut transcript,
         )?;
-        self.finish_opening(
-            pp,
+        Ok(StreamedTop {
             claimed_value,
             transcript,
-            ShortQaBaseRound {
-                rows: authenticated,
-            },
+            top_round: ShortQaBaseRound { rows: authenticated },
             terminal,
             reduction,
             prepared,
-        )
+        })
     }
 }
 
@@ -624,6 +655,14 @@ fn boolean_weights<E: ShortFieldElement>(point: &[E]) -> Vec<E> {
 mod compact_tests {
     use super::*;
     use crate::FullPrime65521Ext8 as F;
+    #[test]
+    fn packed_rows_limit_transient_buffer_without_allocating_it() {
+        assert_eq!(work_columns::<F>(1 << 29, 128).unwrap(), 8);
+        assert_eq!(work_columns::<F>(1 << 30, 64).unwrap(), 4);
+        assert_eq!(work_columns::<F>(1 << 31, 32).unwrap(), 2);
+        assert_eq!(work_columns::<F>(1 << 14, 2).unwrap(), 2);
+        assert!(work_columns::<F>(usize::MAX, 8).is_err());
+    }
     #[test]
     fn zero_suffix_compaction_keeps_late_values_and_column_order() {
         for width in [1, 2, 4, 8] {

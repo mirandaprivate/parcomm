@@ -36,6 +36,40 @@ pub(super) struct ShortQaDerivedCarryCache<B: ShortBaseField> {
 }
 
 impl<B: ShortBaseField> ShortQaDerivedCarryCache<B> {
+    /// Adopt the committed top fold without re-encoding it. Each physical
+    /// column starts with its systematic message. Their concatenation is
+    /// the one logical witness column used by the mixed evaluation.
+    pub(super) fn from_top_fold(
+        target: &ShortQaCode<B>,
+        root: [u8; DIGEST_BYTES],
+        cache: ExtensionRoundCache<B>,
+    ) -> Result<Self, Error> {
+        let rows = target.message_len();
+        let encoded_rows = target.codeword_len()?;
+        let columns = cache.n_cols;
+        if cache.n_ext_rows != encoded_rows
+            || columns == 0
+            || encoded_rows.checked_mul(columns) != Some(cache.encoded_entries.len())
+            || cache.tree.root() != root
+        {
+            return Err(Error::InvalidCommitment);
+        }
+        let mut message_entries = Vec::with_capacity(rows * columns);
+        for column in cache.encoded_entries.chunks_exact(encoded_rows) {
+            message_entries.extend_from_slice(&column[..rows]);
+        }
+        Ok(Self {
+            message_entries,
+            encoded_entries: cache.encoded_entries,
+            logical_rows: rows * columns,
+            logical_cols: 1,
+            encoding_message_rows: rows,
+            encoded_rows,
+            physical_cols: columns,
+            tree: cache.tree,
+        })
+    }
+
     pub(super) fn message_entries(&self) -> &[B::Extension] {
         &self.message_entries
     }

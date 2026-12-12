@@ -25,6 +25,9 @@ use super::decide_protocol::{
 const DECIDE_ROUND_DOMAIN: &[u8] = b"qafold-short/decide-round/v1";
 const DECIDE_NEXT_CARRY_DOMAIN: &[u8] = b"qafold-short/decide-next-carry/v1";
 
+#[path = "qafold_short_single_switch.rs"]
+mod single_switch;
+
 impl<B: ShortBaseField> ShortQaFoldPC<B> {
     /// Proves every generator claim left by a successful short-field opening.
     pub fn prove_decide(

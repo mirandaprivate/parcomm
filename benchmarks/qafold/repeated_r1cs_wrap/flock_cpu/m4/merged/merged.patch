@@ -1,0 +1,124 @@
+--- a/benchmarks/qafold/repeated_r1cs_wrap/profile_variants.py
++++ b/benchmarks/qafold/repeated_r1cs_wrap/profile_variants.py
+@@ -26,12 +26,12 @@
+             "paired": 6, "cached": 6, "grouped": 7}
+ 
+ 
+-def fixture(args, field, scratch, bundle):
++def fixture(args, field, scratch, bundle, *, terminal_log=7):
+     width = CASES[field][2]
+     _, stream = sample_matrices(width, SAMPLED_SHAPES)
+     config = argparse.Namespace(
+         field=field, bin=args.baseline, native_dir=args.native_dir, threads=args.threads,
+-        interleave_log=7, packed_log=4, chunk_log=args.logical_log, terminal_log=7,
++        interleave_log=7, packed_log=4, chunk_log=args.logical_log, terminal_log=terminal_log,
+         description=scratch / "description.json", input=scratch / "input.bin",
+         hidden_capacity=scratch / "capacity.json", private_points=scratch / "points.json",
+     )
+--- a/benchmarks/qafold/repeated_r1cs_wrap/test_extension_plan.py
++++ b/benchmarks/qafold/repeated_r1cs_wrap/test_extension_plan.py
+@@ -29,7 +29,7 @@
+         work = Path(tmp)
+         baseline = work / "baseline"
+         cfg, native = fixture(args, field, work, baseline, terminal_log=10)
+-        cfg.outer_version = 5
++        cfg.outer_version = 7
+         cfg.interleave_log = 5
+         chosen = plan_inner(cfg)
+         cfg.interleave_log = chosen["interleave_log"]
+--- a/benchmarks/qafold/repeated_r1cs_wrap/test_outer.py
++++ b/benchmarks/qafold/repeated_r1cs_wrap/test_outer.py
+@@ -265,7 +265,7 @@
+     parser.add_argument("--case", choices=CASES)
+     args = parser.parse_args()
+     require(args.threads > 0, "threads must be positive")
+-    require(not args.merged_switches or args.outer_version == 5, "merged test requires v5")
++    require(not args.merged_switches or args.outer_version in (5, 7), "merged test requires v5 or v7")
+     args.bin = args.bin.resolve(strict=True)
+     args.native_dir = args.native_dir.resolve(strict=True)
+     args.out = args.out.resolve()
+--- a/benchmarks/qafold/repeated_r1cs_wrap/run_outer.py
++++ b/benchmarks/qafold/repeated_r1cs_wrap/run_outer.py
+@@ -71,22 +71,62 @@
+                         help="default 10, derived from capacity when switches are pinned")
+     mode = parser.add_mutually_exclusive_group()
+     mode.add_argument("--merged-switches", type=int, choices=(0, 1, 2), default=0,
+-                      help="v5: jointly switch witness and generator claims once or twice. "
++                      help="v5/v7: jointly switch witness and generator claims once or twice. "
+                       "0 preserves the original opening and Decide.")
++    mode.add_argument("--optimize-merged", action="store_true",
++                      help="v7: minimize private QAMERGE1 bytes over 1 or 2 switches before commitment. "
++                      "--interleave-log sets the minimum column log (default 7). "
++                      "Lowering it can increase row memory. Terminal log is derived.")
+     mode.add_argument("--optimize-inner", action="store_true",
+-                        help="v5 only: minimize private proof bytes before committing. "
++                        help="v5/v7: minimize private proof bytes. Without --terminal-log, v7 also compares merged chains. "
+                         "Use --interleave-log as a lower bound and --terminal-log as an upper bound. "
+                         "Narrower interleaves require more memory for row hashes and setup.")
+     parser.add_argument("--tree-cache-mib", type=int,
+                         help="retained Merkle node budget in MiB (v5 default 16 unless set by environment, 0 disables)")
+     args = parser.parse_args()
+-    if args.terminal_log is None and not args.merged_switches:
++    if args.terminal_log is None and not (args.merged_switches or args.optimize_merged
++                                         or (args.optimize_inner and args.outer_version == 7)):
+         args.terminal_log = 10
+     return args
+ 
+ 
++def ranked_candidates(args):
++    # Only the public capacity and requested policy affect enumeration.
++    # Reject inadmissible geometries before calling the exact Rust planner.
++    # Any failure of an admissible plan aborts before the input is consumed.
++    require(args.outer_version == 7 and args.terminal_log is None
++            and not getattr(args, "merged_switches", 0)
++            and bool(getattr(args, "optimize_merged", False)) != bool(getattr(args, "optimize_inner", False)),
++            "automatic merged planning requires v7 and a derived terminal size")
++    logical = json.loads(args.hidden_capacity.read_bytes())["logical_log"]
++    require(type(logical) is int and 10 <= logical <= 37 and 1 <= args.interleave_log <= 7
++            and 1 <= args.packed_log <= 6 and args.field in FIELDS, "invalid merged bounds")
++    lanes_log = 3 if args.field == "f65521-ext8" else 2
++    candidate = argparse.Namespace(**vars(args))
++    candidate.optimize_inner = candidate.optimize_merged = False
++    plans = []
++    if getattr(args, "optimize_inner", False):
++        # Compare the best original wire under the same width floor.
++        candidate.terminal_log = 10
++        plans.append(plan_inner(candidate))
++        candidate.terminal_log = None
++    for column_log in range(max(args.interleave_log, logical - 32), 8):
++        for switches, limit in ((1, 21), (2, 16)):
++            terminal = logical - lanes_log - (switches + 1) * column_log
++            if 1 <= terminal <= limit:
++                candidate.interleave_log = column_log
++                candidate.merged_switches = switches
++                plans.append(plan_inner(candidate))
++    require(plans, "no admissible merged plan within the interleave bound")
++    return sorted(plans, key=lambda plan: (plan["native_proof_bytes"], -plan["interleave_log"],
++                                           plan["merged_switches"]))
++
++
+ def plan_inner(args):
+-    require(args.outer_version == 5, "inner planning requires --outer-version 5")
++    require(args.outer_version in (5, 7), "inner planning requires --outer-version 5 or 7")
++    if getattr(args, "optimize_merged", False) or (
++            args.outer_version == 7 and getattr(args, "optimize_inner", False) and args.terminal_log is None):
++        return ranked_candidates(args)[0]
+     switches = getattr(args, "merged_switches", 0)
+     require(not (switches and getattr(args, "optimize_inner", False)), "ambiguous switch policy")
+     result = subprocess.run(
+@@ -250,11 +290,13 @@
+ 
+ def prove_and_verify(args, work, public):
+     version = args.outer_version
+-    planned = getattr(args, "optimize_inner", False) or getattr(args, "merged_switches", 0)
++    planned = (getattr(args, "optimize_inner", False) or getattr(args, "merged_switches", 0)
++               or getattr(args, "optimize_merged", False))
+     plan = plan_inner(args) if planned else None
+     if plan:
+         args = argparse.Namespace(**{**vars(args), "interleave_log": plan["interleave_log"],
+-                                     "terminal_log": plan["terminal_log"]})
++                                     "terminal_log": plan["terminal_log"],
++                                     "merged_switches": plan["merged_switches"]})
+     backend = BACKENDS[version]
+     prior, claims, proof = [public / name for name in ("zk-commitment.json", "zk-claims.json", "proof.bin")]
+     with tempfile.TemporaryDirectory(prefix="parcomm-private-") as tmp:

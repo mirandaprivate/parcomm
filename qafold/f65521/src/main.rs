@@ -4,6 +4,7 @@ use parcomm_qafold::{
     transcript::{Transcript, digest},
     *,
 };
+use rand::{RngCore, rngs::OsRng};
 use serde_json::json;
 use std::{
     fs,
@@ -39,12 +40,158 @@ fn write_json(path: impl AsRef<Path>, value: &impl serde::Serialize) -> Result<(
     fs::write(path, serde_json::to_vec_pretty(value)?)?;
     Ok(())
 }
+
+fn create_private_output(output: &Path) -> Result<()> {
+    if let Some(parent) = output.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut directory = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory.create(output)?;
+    Ok(())
+}
+
+fn zk_precommit(
+    executable: &Path,
+    output: &Path,
+    statement: &Commitment,
+    capacity: Option<&Path>,
+) -> Result<Vec<u8>> {
+    if statement.version != 3 {
+        return Err("--zk-precommit requires a native v3 interleaved commitment".into());
+    }
+    let native = output.join("commitment.json");
+    let public = output.join("zk-commitment.json");
+    write_json(&native, statement)?;
+    let action = if capacity.is_some() {
+        "commit-hidden"
+    } else {
+        "commit"
+    };
+    let mut command = std::process::Command::new(executable);
+    command
+        .args([action, "f65521-ext8"])
+        .arg(&native)
+        .arg(&public)
+        .arg(output.join("private-salt"));
+    if let Some(path) = capacity {
+        command.arg(path);
+    }
+    let status = command.status()?;
+    if !status.success() {
+        return Err(format!("model_zk {action} failed: {status}").into());
+    }
+    if capacity.is_some() && fs::metadata(output.join("private-salt"))?.len() != 32 {
+        return Err("invalid hidden commitment state".into());
+    }
+    Ok(fs::read(public)?)
+}
+
+fn bind_hidden(
+    executable: &Path,
+    output: &Path,
+    prior: &[u8],
+    claims: &[tbv::Claim],
+) -> Result<Vec<u8>> {
+    let public = output.join("zk-commitment.json");
+    let expected = output.join("zk-claims.json");
+    let private = output.join("claims.json");
+    let state = output.join("private-salt");
+    write_json(&private, &claims)?;
+    let status = std::process::Command::new(executable)
+        .arg("bind-hidden")
+        .arg(&public)
+        .arg(&state)
+        .arg(output.join("commitment.json"))
+        .arg(&private)
+        .arg(&expected)
+        .status()?;
+    if !status.success() {
+        return Err(format!("model_zk bind-hidden failed: {status}").into());
+    }
+    if fs::read(public)? != prior || fs::metadata(state)?.len() != 32 {
+        return Err("hidden precommitment changed during binding".into());
+    }
+    Ok(fs::read(expected)?)
+}
+
+type Point = (Vec<field::F>, Vec<field::F>);
+
+fn read_private_points(path: &Path, layout: &layout::Layout) -> Result<Vec<Point>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PointRecord {
+        row: Vec<field::Scalar>,
+        col: Vec<field::Scalar>,
+        value: field::Scalar,
+    }
+    let records: Vec<PointRecord> = serde_json::from_reader(fs::File::open(path)?)?;
+    let claims = records
+        .into_iter()
+        .map(|record| tbv::Claim {
+            row: record.row,
+            col: record.col,
+            value: record.value,
+        })
+        .collect::<Vec<_>>();
+    tbv::validate_claims(layout, &claims)?;
+    claims
+        .into_iter()
+        .map(|claim| {
+            if claim.value.0 != [0; 16] {
+                return Err("private point value must be the zero placeholder".into());
+            }
+            Ok((
+                claim
+                    .row
+                    .into_iter()
+                    .map(field::Scalar::field)
+                    .collect::<Result<_>>()?,
+                claim
+                    .col
+                    .into_iter()
+                    .map(field::Scalar::field)
+                    .collect::<Result<_>>()?,
+            ))
+        })
+        .collect()
+}
+
+fn draw_points(shapes: &[Shape], transcript: &mut Transcript) -> Vec<Point> {
+    shapes
+        .iter()
+        .map(|shape| {
+            (
+                (0..shape.rows.next_power_of_two().ilog2())
+                    .map(|_| transcript.challenge(b"row"))
+                    .collect(),
+                (0..shape.cols.next_power_of_two().ilog2())
+                    .map(|_| transcript.challenge(b"col"))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 fn run() -> Result<()> {
     let args = std::env::args().collect::<Vec<_>>();
     let command = args.get(1).map(String::as_str).unwrap_or("help");
     if command == "help" || command == "--help" {
         println!(
             "parcomm-qafold demo --output DIR [--threads N] [--interleave-log 1..7 (default 7); 0 selects legacy --chunk-log 10..30] [--packed-log 1..6] [--terminal-log 0..16]\nparcomm-qafold prove --description JSON --input signed-i8-bva-or-- --output DIR [--threads N] [--interleave-log N] [--chunk-log N (legacy only)] [--packed-log N] [--terminal-log N] [--cache-mode cached|recompute|full-recompute]\nparcomm-qafold verify --output DIR [--threads 1]\nPublic shape/point/value protocol; F65521/F65521^8; signed-i8 only. Output must be a new directory for proving."
+        );
+        println!(
+            "On demo or prove, --zk-precommit ABSOLUTE_MODEL_ZK creates a salted v3 commitment before selecting benchmark points."
+        );
+        println!(
+            "Add --hidden-capacity JSON [--private-points JSON] to generate a PRIVATE native witness for the hidden wrapper. Only publish zk-commitment.json, zk-claims.json and the separate outer proof."
+        );
+        println!(
+            "With --hidden-capacity, --merged-switches S (1 or 2, default 0 for legacy) requires terminal-log = logical-log - 3 - (S + 1) * interleave-log. Allowed terminal-log is 1..21 for S=1 and 1..16 for S=2."
         );
         return Ok(());
     }
@@ -58,9 +205,13 @@ fn run() -> Result<()> {
         "--interleave-log",
         "--packed-log",
         "--terminal-log",
+        "--merged-switches",
         "--description",
         "--input",
         "--cache-mode",
+        "--zk-precommit",
+        "--hidden-capacity",
+        "--private-points",
     ];
     if (args.len() - 2) % 2 != 0 {
         return Err("options must be --name value pairs".into());
@@ -68,6 +219,30 @@ fn run() -> Result<()> {
     for pair in args[2..].chunks_exact(2) {
         if !allowed.contains(&pair[0].as_str()) {
             return Err(format!("unknown option {}", pair[0]).into());
+        }
+    }
+    let precommit = option(&args, "--zk-precommit")?.map(PathBuf::from);
+    let capacity_path = option(&args, "--hidden-capacity")?.map(PathBuf::from);
+    let private_points = option(&args, "--private-points")?.map(PathBuf::from);
+    let merged_switches = number(&args, "--merged-switches", 0)?;
+    if merged_switches > 2 || args[2..].chunks_exact(2).filter(|p| p[0] == "--merged-switches").count() > 1 {
+        return Err("expected at most one --merged-switches with value 0, 1 or 2".into());
+    }
+    if merged_switches != 0 && capacity_path.is_none() {
+        return Err("--merged-switches 1 or 2 requires --hidden-capacity".into());
+    }
+    if capacity_path.is_some() && (precommit.is_none() || command == "verify") {
+        return Err("--hidden-capacity requires --zk-precommit on demo or prove".into());
+    }
+    if private_points.is_some() && capacity_path.is_none() {
+        return Err("--private-points requires --hidden-capacity".into());
+    }
+    if let Some(executable) = &precommit {
+        if command == "verify" {
+            return Err("--zk-precommit is only supported by demo and prove".into());
+        }
+        if !executable.is_absolute() || !executable.is_file() {
+            return Err("--zk-precommit requires an absolute path to model_zk".into());
         }
     }
     let threads = number(&args, "--threads", if command == "verify" { 1 } else { 8 })?;
@@ -108,7 +283,11 @@ fn run() -> Result<()> {
         packed_log: number(&args, "--packed-log", 4)?,
         query_rf_bits: 100,
         terminal_log: number(&args, "--terminal-log", 10)?,
+        merged_switches,
     };
+    if precommit.is_some() && config.interleave_log == 0 {
+        return Err("--zk-precommit requires a native v3 interleaved commitment".into());
+    }
     let shapes = if command == "demo" {
         vec![
             Shape { rows: 31, cols: 37 },
@@ -131,7 +310,13 @@ fn run() -> Result<()> {
             .collect()
     };
     let start = Instant::now();
-    let parameters = Parameters::new(&shapes, config)?;
+    let mut parameters = match &capacity_path {
+        Some(path) => {
+            let capacity = serde_json::from_reader(fs::File::open(path)?)?;
+            Parameters::new_hidden(&shapes, config, capacity)?
+        }
+        None => Parameters::new(&shapes, config)?,
+    };
     let setup_seconds = start.elapsed().as_secs_f64();
     let start = Instant::now();
     let values = if command == "demo" {
@@ -176,7 +361,11 @@ fn run() -> Result<()> {
         values
     };
     let input_seconds = start.elapsed().as_secs_f64();
-    fs::create_dir_all(&output)?;
+    if precommit.is_some() {
+        create_private_output(&output)?;
+    } else {
+        fs::create_dir_all(&output)?;
+    }
     let start = Instant::now();
     let cache_mode = option(&args, "--cache-mode")?.unwrap_or_else(|| "cached".into());
     let committed = match cache_mode.as_str() {
@@ -186,42 +375,106 @@ fn run() -> Result<()> {
         _ => return Err("--cache-mode must be cached, recompute or full-recompute".into()),
     };
     let commit_seconds = start.elapsed().as_secs_f64();
-    println!(
-        "{}",
-        json!({"stage":"committed","seconds":commit_seconds,"buckets":parameters.layout.buckets.len(),"pcs_blocks":committed.statement.roots.len()})
-    );
+    if capacity_path.is_some() {
+        println!("{}", json!({"stage":"committed","seconds":commit_seconds}));
+    } else {
+        println!(
+            "{}",
+            json!({"stage":"committed","seconds":commit_seconds,"buckets":parameters.layout.buckets.len(),"pcs_blocks":committed.statement.roots.len()})
+        );
+    }
     let statement = committed.statement.clone();
-    let start = Instant::now();
     let mut transcript = Transcript::new();
-    transcript.object(b"benchmark-points", &statement)?;
-    let points = shapes
-        .iter()
-        .map(|shape| {
-            (
-                (0..shape.rows.next_power_of_two().ilog2())
-                    .map(|_| transcript.challenge(b"row"))
-                    .collect::<Vec<_>>(),
-                (0..shape.cols.next_power_of_two().ilog2())
-                    .map(|_| transcript.challenge(b"col"))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect::<Vec<_>>();
+    let mut hidden_prior = None;
+    let zk_commit_seconds = if let Some(executable) = &precommit {
+        let start = Instant::now();
+        let public = zk_precommit(executable, &output, &statement, capacity_path.as_deref())?;
+        let seconds = start.elapsed().as_secs_f64();
+        println!("{}", json!({"stage":"zk_precommit","seconds":seconds}));
+        if capacity_path.is_some() {
+            hidden_prior = Some(public);
+        } else {
+            transcript.bytes(b"benchmark-points-zk", &public);
+        }
+        Some(seconds)
+    } else {
+        None
+    };
+    let start = Instant::now();
+    if zk_commit_seconds.is_none() {
+        transcript.object(b"benchmark-points", &statement)?;
+    }
+    let points = if let Some(path) = &private_points {
+        read_private_points(path, &parameters.layout)?
+    } else {
+        if let Some(prior) = &hidden_prior {
+            // This secret is never serialized or reused as commitment randomness.
+            let mut seed = [0u8; 32];
+            OsRng.try_fill_bytes(&mut seed)?;
+            transcript.bytes(b"hidden-benchmark-v1", prior);
+            transcript.bytes(b"hidden-entropy-v1", &seed);
+        }
+        draw_points(&shapes, &mut transcript)
+    };
     let claims = tbv::evaluate_claims(&parameters.layout, committed.values(), &points)?;
     let claims_seconds = start.elapsed().as_secs_f64();
+    let zk_bind_seconds = if let Some(prior) = hidden_prior {
+        let start = Instant::now();
+        let expected = bind_hidden(
+            precommit.as_deref().ok_or("missing wrapper")?,
+            &output,
+            &prior,
+            &claims,
+        )?;
+        parameters.bind_hidden_records(prior, expected)?;
+        let seconds = start.elapsed().as_secs_f64();
+        println!("{}", json!({"stage":"zk_bind","seconds":seconds}));
+        Some(seconds)
+    } else {
+        None
+    };
     let start = Instant::now();
     let (proof, profile) = parameters.prove(committed, &claims)?;
     let wire = proof.to_bytes()?;
     let opening_seconds = start.elapsed().as_secs_f64();
-    write_json(output.join("commitment.json"), &statement)?;
-    write_json(output.join("claims.json"), &claims)?;
+    if capacity_path.is_none() {
+        write_json(output.join("commitment.json"), &statement)?;
+        write_json(output.join("claims.json"), &claims)?;
+    }
     fs::write(output.join("proof.bin"), &wire)?;
     let start = Instant::now();
     let decoded = Proof::from_bytes(&wire)?;
     let verifier = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
     let verification = verifier.install(|| parameters.verify(&statement, &claims, &decoded))?;
     let record = json!({"verified":true,"scope":"public-metadata ParComm complete flow","field":"F65521/F65521^8","prover_threads":threads,"verifier_threads":1,"setup_seconds":setup_seconds,"input_seconds":input_seconds,"claim_generation_seconds":claims_seconds,"cache_mode":cache_mode,"commit_seconds":commit_seconds,"opening_with_serialization_seconds":opening_seconds,"total_prover_seconds":commit_seconds+opening_seconds,"verify_decode_seconds":start.elapsed().as_secs_f64(),"proof_bytes":wire.len(),"root_bytes":32*statement.roots.len(),"pcs_layout":if statement.version == 3 { "whole-matrix-interleaved" } else { "legacy-chunked" },"interleave_columns":parameters.interleave_columns(),"public_commitment_json_bytes":serde_json::to_vec(&statement)?.len(),"proof_blake2s":format!("{:x?}",digest(&wire)),"prover_profile":profile,"verifier_profile":verification,"matrix_count":shapes.len(),"bucket_count":parameters.layout.buckets.len(),"active_entries":parameters.layout.active,"logical_entries":parameters.layout.logical});
+    let mut record = record;
+    if let Some(seconds) = zk_commit_seconds {
+        record["zk_commit_seconds"] = json!(seconds);
+    }
+    if let Some(seconds) = zk_bind_seconds {
+        record["scope"] = json!("hidden collection native witness self-check");
+        record["zk_bind_seconds"] = json!(seconds);
+        record["total_prover_seconds"] = json!(
+            commit_seconds
+                + zk_commit_seconds.ok_or("missing precommitment")?
+                + seconds
+                + opening_seconds
+        );
+    }
     write_json(output.join("result.json"), &record)?;
+    if capacity_path.is_some() {
+        for key in [
+            "active_entries",
+            "matrix_count",
+            "bucket_count",
+            "input_stream_blake2s",
+            "public_commitment_json_bytes",
+            "proof_blake2s",
+            "proof_bytes",
+        ] {
+            record.as_object_mut().unwrap().remove(key);
+        }
+    }
     println!("{record}");
     Ok(())
 }

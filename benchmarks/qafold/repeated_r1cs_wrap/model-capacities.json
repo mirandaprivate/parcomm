@@ -1,0 +1,6 @@
+{
+  "8b8":   {"slots": 512,  "dimension_log": 18, "logical_log": 34, "max_entries": 8589934592},
+  "8b16":  {"slots": 512,  "dimension_log": 18, "logical_log": 34, "max_entries": 8589934592},
+  "70b8":  {"slots": 1024, "dimension_log": 18, "logical_log": 37, "max_entries": 85899345920},
+  "70b16": {"slots": 1024, "dimension_log": 18, "logical_log": 37, "max_entries": 85899345920}
+}
