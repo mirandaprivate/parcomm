@@ -230,6 +230,19 @@ pub fn verify(
     query: &Query,
     transcript: &mut Transcript,
 ) -> Result<Terminal> {
+    let (terminal, challenges) = replay(proof, logical, stride, query.claim, transcript)?;
+    check(
+        query.evaluation(&challenges) == proof.query.field()?,
+        "TBV terminal evaluation rejected",
+    )?;
+    Ok(terminal)
+}
+
+/// Replays only the scalar folding. Callers must separately bind proof.query
+/// to the TBV evaluation at the returned low-bit-first challenges.
+pub(crate) fn replay(
+    proof: &EoProof, logical: usize, stride: usize, initial: F, transcript: &mut Transcript,
+) -> Result<(Terminal, Vec<F>)> {
     check(
         proof.positive.len() == stride - 1
             && proof.negative.len() == stride - 1
@@ -238,7 +251,7 @@ pub fn verify(
     )?;
     absorb_packed(transcript, &proof.positive, &proof.negative)?;
     let challenge = transcript.fold_challenge(stride.ilog2() as usize);
-    let mut claim = update_claim(query.claim, &proof.positive, &proof.negative, challenge)?;
+    let mut claim = update_claim(initial, &proof.positive, &proof.negative, challenge)?;
     let mut challenges = Vec::new();
     let mut power = challenge;
     for _ in 0..stride.ilog2() {
@@ -254,13 +267,9 @@ pub fn verify(
     let value = proof.value.field()?;
     let query_value = proof.query.field()?;
     check(claim == value * query_value, "EO scalar relation rejected")?;
-    check(
-        query.evaluation(&challenges) == query_value,
-        "TBV terminal evaluation rejected",
-    )?;
     transcript.scalar(b"terminal-value", value);
     transcript.scalar(b"terminal-query", query_value);
-    normalized(&challenges, value)
+    Ok((normalized(&challenges, value)?, challenges))
 }
 
 #[cfg(test)]

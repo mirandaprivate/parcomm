@@ -8,6 +8,7 @@ publish = false
 path = "lib.rs"
 
 [features]
+section6 = []
 test-projections = []
 packed-control-v8 = []
 

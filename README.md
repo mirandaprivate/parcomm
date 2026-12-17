@@ -12,6 +12,7 @@ are needed to build the included source snapshots.
 | `Cargo.toml`, `batch/`, `atomic_proof/`, `fs/`, `mat/`, `poly-commit/` | Jolt-backed ParComm workspace |
 | `qafold/f65521/` | Optimized 8-bit public-metadata ParComm |
 | `qafold/koalabear/` | Optimized 16-bit public-metadata ParComm |
+| [`qafold/section6/`](qafold/section6/README.md) | Optional small-field Section 6 opening with a masked outer proof for a preregistered model |
 | `third_party/` | Exact local Jolt snapshot and pinned Git dependency source trees |
 | `.cargo/jolt-patch.toml` | Local source overrides for the required customized dependencies |
 | `scripts/run.py` | Unified build, test, smoke-test and model experiment entry point |

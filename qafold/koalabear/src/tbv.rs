@@ -183,6 +183,51 @@ pub fn evaluate_claims(
     }
     Ok(claims)
 }
+/// Projection on the entire committed tile, without a padding challenge.
+/// Callers must validate all claims before selecting their batch coefficients.
+pub(crate) fn projection(layout: &Layout, claims: &[Claim], coefficients: &[F]) -> Result<Query> {
+    check(coefficients.len() == claims.len(), "projection coefficient count")?;
+    let mut terms = Vec::new();
+    let mut claim_sum = F::zero();
+    let points = claims
+        .iter()
+        .map(|claim| {
+            Ok((
+                claim
+                    .row
+                    .iter()
+                    .map(|v| v.field())
+                    .collect::<Result<Vec<_>>>()?,
+                claim
+                    .col
+                    .iter()
+                    .map(|v| v.field())
+                    .collect::<Result<Vec<_>>>()?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (claim, &coefficient) in claims.iter().zip(coefficients) {
+        claim_sum += coefficient * claim.value.field()?;
+    }
+    for bucket in &layout.buckets {
+        let (row, col) = &points[bucket.matrix];
+        let scale = coefficients[bucket.matrix]
+            * monomial_weight(bucket.row_offset, row)
+            * monomial_weight(bucket.col_offset, col);
+        let factors = col[..bucket.cols.ilog2() as usize]
+            .iter()
+            .chain(&row[..bucket.rows.ilog2() as usize])
+            .map(|&p| [F::one(), p])
+            .collect();
+        terms.push(Term {
+            offset: bucket.offset,
+            scale,
+            factors,
+        });
+    }
+    Ok(Query { terms, claim: claim_sum })
+}
+
 /// Compile matrix queries and a randomized zero-padding check into one TBV.
 pub fn compile(layout: &Layout, claims: &[Claim], transcript: &mut Transcript) -> Result<Query> {
     compile_slots(layout, claims, transcript, claims.len().checked_next_power_of_two().ok_or("claim count overflow")?)
@@ -204,44 +249,7 @@ pub(crate) fn compile_slots(
     let coefficients = (0..claims.len())
         .map(|index| equality_weight(index, &batch_point))
         .collect::<Vec<_>>();
-    let mut terms = Vec::new();
-    let mut claim_sum = F::zero();
-    let points = claims
-        .iter()
-        .map(|claim| {
-            Ok((
-                claim
-                    .row
-                    .iter()
-                    .map(|v| v.field())
-                    .collect::<Result<Vec<_>>>()?,
-                claim
-                    .col
-                    .iter()
-                    .map(|v| v.field())
-                    .collect::<Result<Vec<_>>>()?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    for (claim, &coefficient) in claims.iter().zip(&coefficients) {
-        claim_sum += coefficient * claim.value.field()?;
-    }
-    for bucket in &layout.buckets {
-        let (row, col) = &points[bucket.matrix];
-        let scale = coefficients[bucket.matrix]
-            * monomial_weight(bucket.row_offset, row)
-            * monomial_weight(bucket.col_offset, col);
-        let factors = col[..bucket.cols.ilog2() as usize]
-            .iter()
-            .chain(&row[..bucket.rows.ilog2() as usize])
-            .map(|&p| [F::one(), p])
-            .collect();
-        terms.push(Term {
-            offset: bucket.offset,
-            scale,
-            factors,
-        });
-    }
+    let Query { mut terms, claim: claim_sum } = projection(layout, claims, &coefficients)?;
     // The same padding predicate, represented directly on its disjoint support.
     // This avoids scanning all physical entries merely to cancel them again.
     let padding_point = (0..layout.logical.ilog2())

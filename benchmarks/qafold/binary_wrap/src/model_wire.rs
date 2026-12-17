@@ -260,7 +260,7 @@ impl ModelWitness {
     }
 }
 
-fn decode_native<F: ShortBaseField<Extension = F>>(
+pub(crate) fn decode_native<F: ShortBaseField<Extension = F>>(
     g: &Geometry,
     lanes: usize,
     claims: &[Claim],

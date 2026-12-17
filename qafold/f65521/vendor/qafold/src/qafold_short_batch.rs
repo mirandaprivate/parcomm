@@ -20,7 +20,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         ))
     }
 
-    pub(crate) fn fold_codewords(
+    pub fn fold_codewords(
         &self,
         pp: &ShortQaFoldParameters<B>,
         caches: &[&ShortQaFoldCommitmentCache<B>],
@@ -83,7 +83,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         })
     }
 
-    pub(crate) fn prove_codeword_fold(
+    pub fn prove_codeword_fold(
         &self,
         pp: &ShortQaFoldParameters<B>,
         caches: &[&ShortQaFoldCommitmentCache<B>],
@@ -168,7 +168,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         compact_wire::compact::<B>(&bytes)
     }
 
-    pub(crate) fn verify_codeword_fold(
+    pub fn verify_codeword_fold(
         &self,
         pp: &ShortQaFoldParameters<B>,
         roots: &[ShortQaFoldCommitment],

@@ -20,7 +20,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         ))
     }
 
-    pub(crate) fn fold_codewords(
+    pub fn fold_codewords(
         &self,
         pp: &ShortQaFoldParameters<B>,
         caches: &[&ShortQaFoldCommitmentCache<B>],
@@ -88,7 +88,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         })
     }
 
-    pub(crate) fn prove_codeword_fold(
+    pub fn prove_codeword_fold(
         &self,
         pp: &ShortQaFoldParameters<B>,
         caches: &[&ShortQaFoldCommitmentCache<B>],
@@ -173,7 +173,34 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         compact_wire::compact::<B>(&bytes)
     }
 
-    pub(crate) fn verify_codeword_fold(
+    /// Decode an untrusted fold witness for an external verifier. This only
+    /// unpacks the native B1/B2 wire. The caller authenticates all rows,
+    /// checks their geometry and constrains the weighted sum.
+    pub fn decode_codeword_fold(
+        bytes: &[u8], blocks: usize, rows: usize, cols: usize, queries: usize,
+    ) -> Result<Vec<ShortQaBaseRows<B>>, Error> {
+        if !(2..=128).contains(&blocks) || !blocks.is_power_of_two()
+            || !rows.is_power_of_two() || !cols.is_power_of_two()
+            || !(1..=rows).contains(&queries) || bytes.len() > 256 * 1024 * 1024
+        {
+            return Err(Error::InvalidCommitment);
+        }
+        let expanded;
+        let bytes = if bytes.starts_with(b"QAFOLDB2") {
+            expanded = compact_wire::expand::<B>(bytes, blocks, rows, cols, queries)?;
+            expanded.as_slice()
+        } else { bytes };
+        let mut reader = ByteReader::new(bytes);
+        if reader.take(8)? != b"QAFOLDB1" || reader.read_len()? != blocks {
+            return Err(Error::InvalidCommitment);
+        }
+        let payloads = (0..=blocks).map(|_| reader.read_base_rows::<B>())
+            .collect::<Result<Vec<_>, _>>()?;
+        if reader.remaining() != 0 { return Err(Error::InvalidCommitment); }
+        Ok(payloads)
+    }
+
+    pub fn verify_codeword_fold(
         &self,
         pp: &ShortQaFoldParameters<B>,
         roots: &[ShortQaFoldCommitment],

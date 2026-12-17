@@ -1,3 +1,6 @@
+#[cfg(feature = "section6")]
+#[path = "../../section6/protocol.rs"]
+pub mod section6;
 use crate::{
     Result, check,
     eo::{self, EoProof},
@@ -73,7 +76,7 @@ pub struct HiddenCapacity {
 }
 
 impl HiddenCapacity {
-    fn constrain(&self, layout: &mut Layout, config: &Config) -> Result<()> {
+    pub(crate) fn constrain(&self, layout: &mut Layout, config: &Config) -> Result<()> {
         check(
             self.slots.is_power_of_two()
                 && (2..=65536).contains(&self.slots)
@@ -341,7 +344,7 @@ impl Parameters {
             parameter_digest: self.parameter_digest(), roots,
         }, values, states: Vec::new(), interleaved: None })
     }
-    fn transcript(&self, statement: &Commitment, claims: &[Claim]) -> Result<Transcript> {
+    fn validate_statement(&self, statement: &Commitment) -> Result<()> {
         check(
             statement.version == if self.interleaved.is_some() { 3 } else { 2 }
                 && statement.config == self.config
@@ -350,7 +353,10 @@ impl Parameters {
                 && statement.parameter_digest == self.parameter_digest()
                 && statement.roots.len() == self.layout.logical / self.block_len,
             "commitment/parameter mismatch",
-        )?;
+        )
+    }
+    fn transcript(&self, statement: &Commitment, claims: &[Claim]) -> Result<Transcript> {
+        self.validate_statement(statement)?;
         tbv::validate_claims(&self.layout, claims)?;
         let mut transcript = Transcript::new();
         if let Some(hidden) = &self.hidden {
@@ -375,6 +381,12 @@ impl Parameters {
         let mut transcript = self.transcript(&committed.statement, claims)?;
         let query = self.query(claims, &mut transcript)?;
         profile.conversion_seconds = start.elapsed().as_secs_f64();
+        self.prove_query(committed, query, transcript, profile)
+    }
+    fn prove_query(
+        &self, committed: Committed, query: tbv::Query, mut transcript: Transcript,
+        mut profile: ProverProfile,
+    ) -> Result<(Proof, ProverProfile)> {
         let start = Instant::now();
         let (eo, terminal) = eo::prove(
             &committed.values,
@@ -456,7 +468,13 @@ impl Parameters {
             &query,
             &mut transcript,
         )?;
-        let conversion_eo_seconds = start.elapsed().as_secs_f64();
+        self.verify_terminal(statement, proof, terminal, transcript, start.elapsed().as_secs_f64())
+    }
+    fn verify_terminal(
+        &self, statement: &Commitment, proof: &Proof, terminal: eo::Terminal,
+        transcript: Transcript, conversion_eo_seconds: f64,
+    ) -> Result<VerifierProfile> {
+        check(proof.openings.len() == 1, "PCS opening count")?;
         let start = Instant::now();
         let opening = &proof.openings[0];
         let actual = opening.value.field()?;

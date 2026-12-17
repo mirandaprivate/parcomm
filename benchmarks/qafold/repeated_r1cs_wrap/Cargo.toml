@@ -10,6 +10,7 @@ default-run = "parcomm-repeated-r1cs-wrap"
 exclude = ["opening_gadgets"]
 
 [features]
+section6 = ["opening-gadgets/section6"]
 # These choices affect legacy prove-hidden / verify-hidden. The outer
 # protocol always uses all three with fixed batch limits on both sides.
 sparse-wiring = []

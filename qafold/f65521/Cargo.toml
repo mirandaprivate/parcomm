@@ -23,6 +23,7 @@ lto = "thin"
 opt-level = 3
 
 [features]
+section6 = []
 encoding-profile = ["mikros-qafold/profile-encoding"]
 
 [[example]]
@@ -32,3 +33,7 @@ required-features = ["encoding-profile"]
 [[example]]
 name = "qa_cache_probe"
 required-features = ["encoding-profile"]
+
+[[example]]
+name = "section6"
+required-features = ["section6"]

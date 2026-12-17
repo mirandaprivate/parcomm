@@ -4,5 +4,6 @@
 /third_party/** -text
 /qafold/f65521/** -text
 /qafold/koalabear/** -text
+/qafold/section6/** -text
 /results/reference/** -text
 /benchmarks/** -text

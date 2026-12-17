@@ -5,6 +5,7 @@ use serde::Serialize;
 pub fn digest(bytes: &[u8]) -> [u8; 32] {
     ProtocolHash::digest(bytes).into()
 }
+#[derive(Clone)]
 pub struct Transcript {
     state: [u8; 32],
     counter: u64,

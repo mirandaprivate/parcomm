@@ -88,6 +88,14 @@ pub mod model_wire;
 pub mod sampler;
 
 pub mod dispatch;
+#[cfg(feature = "section6")]
+pub mod section6;
+#[cfg(feature = "section6")]
+mod section6_aux;
+#[cfg(feature = "section6")]
+mod section6_gkr;
+#[cfg(feature = "section6")]
+mod section6_relation;
 pub const PACKED_CONTROL_V8: bool = cfg!(feature = "packed-control-v8");
 pub mod hidden;
 pub mod hidden_layout;

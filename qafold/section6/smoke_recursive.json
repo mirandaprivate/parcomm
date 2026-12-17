@@ -1,0 +1,110 @@
+{
+  "scope": "Local WSL CPU functional checks of the outer opening proof only. Two synthetic matrices. One sample per configuration.",
+  "shapes": [
+    [
+      47,
+      3
+    ],
+    [
+      64,
+      4
+    ]
+  ],
+  "prover_threads": 4,
+  "verifier_threads": 1,
+  "records": [
+    {
+      "field": "f65521-ext8",
+      "capacity": {
+        "dimension_log": 6,
+        "logical_log": 10,
+        "max_entries": 900,
+        "slots": 4
+      },
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 1,
+        "merged_switches": 2,
+        "packed_log": 4,
+        "query_rf_bits": 100,
+        "terminal_log": 4
+      },
+      "auxiliary_rows": 64,
+      "fold_format": "QAFOLDB1",
+      "auxiliary_inner_bytes": 789846,
+      "wrapper_prover_seconds": 5.738966082,
+      "independent_verifier_seconds": 3.632043867,
+      "proof_bytes": 782992,
+      "wrapper_peak_rss_kib": 3527920,
+      "verifier_peak_rss_kib": 1825456,
+      "prover_setup_seconds": 6.196275622,
+      "verifier_setup_seconds": 5.041011597,
+      "blake3_compressions": 25010,
+      "extension_products": 45027,
+      "proof_sha256": "3319686df266fd60027d5f1a5151b7ed9d90cf77422c5e3e1012445a76be5c96",
+      "verified": true
+    },
+    {
+      "field": "koalabear-ext4",
+      "capacity": {
+        "dimension_log": 6,
+        "logical_log": 10,
+        "max_entries": 900,
+        "slots": 4
+      },
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 1,
+        "merged_switches": 2,
+        "packed_log": 4,
+        "query_rf_bits": 100,
+        "terminal_log": 5
+      },
+      "auxiliary_rows": 64,
+      "fold_format": "QAFOLDB1",
+      "auxiliary_inner_bytes": 789846,
+      "wrapper_prover_seconds": 5.651209395,
+      "independent_verifier_seconds": 3.306585594,
+      "proof_bytes": 782928,
+      "wrapper_peak_rss_kib": 3354400,
+      "verifier_peak_rss_kib": 1169772,
+      "prover_setup_seconds": 5.25197831,
+      "verifier_setup_seconds": 4.203598707,
+      "blake3_compressions": 26877,
+      "extension_products": 46191,
+      "proof_sha256": "6bc455e1454dd55dd7e56fcd0d509c37a95ba97a2a5ec6ea912e85c6bd0dc0d4",
+      "verified": true
+    },
+    {
+      "field": "koalabear-ext4",
+      "capacity": {
+        "dimension_log": 18,
+        "logical_log": 10,
+        "max_entries": 900,
+        "slots": 512
+      },
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 2,
+        "merged_switches": 2,
+        "packed_log": 4,
+        "query_rf_bits": 100,
+        "terminal_log": 2
+      },
+      "auxiliary_rows": 8192,
+      "fold_format": "QAFOLDB2",
+      "auxiliary_inner_bytes": 2901490,
+      "wrapper_prover_seconds": 41.645811541,
+      "independent_verifier_seconds": 21.40168191,
+      "proof_bytes": 949200,
+      "wrapper_peak_rss_kib": 18464028,
+      "verifier_peak_rss_kib": 7997816,
+      "prover_setup_seconds": 37.944032293,
+      "verifier_setup_seconds": 37.576741841,
+      "blake3_compressions": 162054,
+      "extension_products": 155450,
+      "proof_sha256": "eedf1b5fc43902012364b30b1c23829f367248525a536b8a8f1089b4d185f953",
+      "verified": true
+    }
+  ]
+}

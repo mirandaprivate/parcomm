@@ -114,6 +114,15 @@ impl Transcript {
         output
     }
 
+    /// Fixed-length private byte string, framed like native Transcript::bytes.
+    pub fn fixed(&mut self, builder: &mut CircuitBuilder, label: &[u8], data: &[Wire]) {
+        self.state = self.hash_fixed(builder, label, data, &self.state);
+    }
+
+    pub fn digest(&self) -> Digest {
+        self.state
+    }
+
     fn prefix(&self, builder: &mut CircuitBuilder, label: &[u8], state: &Digest) -> Blake3 {
         let mut hash = Blake3::new(builder);
         let bytes = word_bytes(builder, state, 4);
