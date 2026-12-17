@@ -10,7 +10,7 @@ use binius_hash::StdHashSuite;
 use binius_prover::zk_config::ZKProver;
 use binius_transcript::VerifierTranscript;
 use binius_verifier::config::StdChallenger;
-use parcomm_repeated_r1cs_wrap::{blake2s_word, field};
+use parcomm_repeated_r1cs_wrap::{blake3_word, field};
 
 use batch::{Batch, Digest32, LANES};
 use tree::{Tree, statement};

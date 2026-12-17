@@ -182,7 +182,7 @@ fn run() -> Result<()> {
     let command = args.get(1).map(String::as_str).unwrap_or("help");
     if command == "help" || command == "--help" {
         println!(
-            "parcomm-qafold demo --output DIR [--threads N] [--interleave-log 1..7 (default 7); 0 selects legacy --chunk-log 10..30] [--packed-log 1..6] [--terminal-log 0..16]\nparcomm-qafold prove --description JSON --input signed-i8-bva-or-- --output DIR [--threads N] [--interleave-log N] [--chunk-log N (legacy only)] [--packed-log N] [--terminal-log N] [--cache-mode cached|recompute|full-recompute]\nparcomm-qafold verify --output DIR [--threads 1]\nPublic shape/point/value protocol; F65521/F65521^8; signed-i8 only. Output must be a new directory for proving."
+            "parcomm-qafold demo --output DIR [--threads N] [--interleave-log 1..7 (default 7); 0 selects legacy --chunk-log 10..30] [--packed-log 1..6] [--terminal-log 0..16]\nparcomm-qafold prove --description JSON --input signed-i8-bva-or-- --output DIR [--threads N] [--interleave-log N] [--chunk-log N (legacy only)] [--packed-log N] [--terminal-log N] [--cache-mode cached|recompute|full-recompute] [--native-tree-cache-mib N (cached mode only; 0 discards the tree)]\nparcomm-qafold verify --output DIR [--threads 1]\nPublic shape/point/value protocol; F65521/F65521^8; signed-i8 only. Output must be a new directory for proving."
         );
         println!(
             "On demo or prove, --zk-precommit ABSOLUTE_MODEL_ZK creates a salted v3 commitment before selecting benchmark points."
@@ -209,6 +209,7 @@ fn run() -> Result<()> {
         "--description",
         "--input",
         "--cache-mode",
+        "--native-tree-cache-mib",
         "--zk-precommit",
         "--hidden-capacity",
         "--private-points",
@@ -221,6 +222,17 @@ fn run() -> Result<()> {
             return Err(format!("unknown option {}", pair[0]).into());
         }
     }
+    let cache_mode = option(&args, "--cache-mode")?.unwrap_or_else(|| "cached".into());
+    let tree_limit = if let Some(mib) = option(&args, "--native-tree-cache-mib")? {
+        if command == "verify" || cache_mode != "cached"
+            || args[2..].chunks_exact(2).filter(|p| p[0] == "--native-tree-cache-mib").count() > 1
+        {
+            return Err("--native-tree-cache-mib requires cached proving mode and a single budget".into());
+        }
+        Some(mib.parse::<usize>()?.checked_mul(1 << 20).ok_or("native tree budget overflow")?)
+    } else {
+        None
+    };
     let precommit = option(&args, "--zk-precommit")?.map(PathBuf::from);
     let capacity_path = option(&args, "--hidden-capacity")?.map(PathBuf::from);
     let private_points = option(&args, "--private-points")?.map(PathBuf::from);
@@ -285,6 +297,9 @@ fn run() -> Result<()> {
         terminal_log: number(&args, "--terminal-log", 10)?,
         merged_switches,
     };
+    if tree_limit.is_some() && config.interleave_log == 0 {
+        return Err("--native-tree-cache-mib requires an interleaved commitment".into());
+    }
     if precommit.is_some() && config.interleave_log == 0 {
         return Err("--zk-precommit requires a native v3 interleaved commitment".into());
     }
@@ -367,13 +382,13 @@ fn run() -> Result<()> {
         fs::create_dir_all(&output)?;
     }
     let start = Instant::now();
-    let cache_mode = option(&args, "--cache-mode")?.unwrap_or_else(|| "cached".into());
-    let committed = match cache_mode.as_str() {
+    let mut committed = match cache_mode.as_str() {
         "cached" => parameters.commit(values)?,
         "recompute" => parameters.commit_recomputed(values)?,
         "full-recompute" => parameters.commit_full_recomputed(values)?,
         _ => return Err("--cache-mode must be cached, recompute or full-recompute".into()),
     };
+    let retained = tree_limit.map(|limit| committed.retain_native_tree_bytes(limit)).transpose()?;
     let commit_seconds = start.elapsed().as_secs_f64();
     if capacity_path.is_some() {
         println!("{}", json!({"stage":"committed","seconds":commit_seconds}));
@@ -446,8 +461,12 @@ fn run() -> Result<()> {
     let decoded = Proof::from_bytes(&wire)?;
     let verifier = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
     let verification = verifier.install(|| parameters.verify(&statement, &claims, &decoded))?;
-    let record = json!({"verified":true,"scope":"public-metadata ParComm complete flow","field":"F65521/F65521^8","prover_threads":threads,"verifier_threads":1,"setup_seconds":setup_seconds,"input_seconds":input_seconds,"claim_generation_seconds":claims_seconds,"cache_mode":cache_mode,"commit_seconds":commit_seconds,"opening_with_serialization_seconds":opening_seconds,"total_prover_seconds":commit_seconds+opening_seconds,"verify_decode_seconds":start.elapsed().as_secs_f64(),"proof_bytes":wire.len(),"root_bytes":32*statement.roots.len(),"pcs_layout":if statement.version == 3 { "whole-matrix-interleaved" } else { "legacy-chunked" },"interleave_columns":parameters.interleave_columns(),"public_commitment_json_bytes":serde_json::to_vec(&statement)?.len(),"proof_blake2s":format!("{:x?}",digest(&wire)),"prover_profile":profile,"verifier_profile":verification,"matrix_count":shapes.len(),"bucket_count":parameters.layout.buckets.len(),"active_entries":parameters.layout.active,"logical_entries":parameters.layout.logical});
+    let record = json!({"verified":true,"scope":"public-metadata ParComm complete flow","field":"F65521/F65521^8","prover_threads":threads,"verifier_threads":1,"setup_seconds":setup_seconds,"input_seconds":input_seconds,"claim_generation_seconds":claims_seconds,"cache_mode":cache_mode,"commit_seconds":commit_seconds,"opening_with_serialization_seconds":opening_seconds,"total_prover_seconds":commit_seconds+opening_seconds,"verify_decode_seconds":start.elapsed().as_secs_f64(),"proof_bytes":wire.len(),"root_bytes":32*statement.roots.len(),"pcs_layout":if statement.version == 3 { "whole-matrix-interleaved" } else { "legacy-chunked" },"interleave_columns":parameters.interleave_columns(),"public_commitment_json_bytes":serde_json::to_vec(&statement)?.len(),"proof_blake3":format!("{:x?}",digest(&wire)),"prover_profile":profile,"verifier_profile":verification,"matrix_count":shapes.len(),"bucket_count":parameters.layout.buckets.len(),"active_entries":parameters.layout.active,"logical_entries":parameters.layout.logical});
     let mut record = record;
+    if let (Some(limit), Some(bytes)) = (tree_limit, retained) {
+        record["native_tree_cache_limit_bytes"] = json!(limit);
+        record["native_tree_cached_bytes"] = json!(bytes);
+    }
     if let Some(seconds) = zk_commit_seconds {
         record["zk_commit_seconds"] = json!(seconds);
     }
@@ -467,9 +486,9 @@ fn run() -> Result<()> {
             "active_entries",
             "matrix_count",
             "bucket_count",
-            "input_stream_blake2s",
+            "input_stream_blake3",
             "public_commitment_json_bytes",
-            "proof_blake2s",
+            "proof_blake3",
             "proof_bytes",
         ] {
             record.as_object_mut().unwrap().remove(key);

@@ -1,0 +1,19 @@
+/home/mscong/parcomm-b3-v7-two-four-20261213.tar.gz: OK
+rustc 1.97.1 (8bab26f4f 2026-07-14)
+scope events low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 
+2026-12-16T10:28:27Z build
+2026-12-16T10:28:56Z tests
+2026-12-16T10:31:24Z smoke passed
+2026-12-16T10:31:24Z capacity 8b8
+2026-12-16T10:33:00Z start 8b8
+2026-12-16T10:39:50Z finish 8b8 code=0
+2026-12-16T10:39:50Z capacity 8b16
+2026-12-16T10:41:49Z start 8b16
+2026-12-16T10:50:39Z finish 8b16 code=0
+2026-12-16T10:50:39Z capacity 70b8
+2026-12-16T10:55:49Z start 70b8
+2026-12-16T11:23:24Z finish 70b8 code=0
+2026-12-16T11:23:24Z capacity 70b16
+2026-12-16T11:31:19Z start 70b16
+2026-12-16T12:18:47Z finish 70b16 code=0
+ALL_REQUESTED_CASES_VERIFIED

@@ -1,5 +1,10 @@
 //! Packed Laurent reduction followed by ordinary even/odd folds, over F65521^8.
-use crate::{Result, check, field::*, tbv::Query, transcript::Transcript};
+use crate::{
+    Result, check,
+    field::*,
+    tbv::{FoldedQuery, Query},
+    transcript::Transcript,
+};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -52,30 +57,45 @@ fn normalized(challenges: &[F], value: F) -> Result<Terminal> {
         scale,
     })
 }
-// Each worker folds a disjoint tile. Doubling waves compact its prefixes:
-// each wave writes entirely below its read range, with no second full table.
+// The missing odd member of the last pair is implicitly zero.
+fn fold_tile(tile: &mut [F], challenge: F) {
+    let even_len = tile.len() & !1;
+    F::fold_adjacent_in_place(&mut tile[..even_len], challenge);
+    if tile.len() != even_len {
+        tile[even_len / 2] = tile[even_len];
+    }
+}
+
+// A wave reads [start, end) and writes [start/2, ceil(end/2)). These are
+// disjoint, so each worker can copy its tile while the folded data are hot.
 fn fold_in_place(values: &mut Vec<F>, challenge: F) {
     const TILE: usize = 4096;
-    let half = values.len() / 2;
-    values.par_chunks_mut(TILE).for_each(|tile| {
-        F::fold_adjacent_in_place(tile, challenge);
-    });
+    let len = values.len();
+    fold_tile(&mut values[..len.min(TILE)], challenge);
+    let fold = |(dst, src): (&mut [F], &mut [F])| {
+        fold_tile(src, challenge);
+        dst.copy_from_slice(&src[..dst.len()]);
+    };
     let mut start = TILE;
-    while start < values.len() {
-        let end = (start * 2).min(values.len());
+    while start < len {
+        let end = (start * 2).min(len);
         let (lower, upper) = values.split_at_mut(start);
-        let output = &mut lower[start / 2..end / 2];
-        let input = &upper[..end - start];
+        let output = &mut lower[start / 2..end.div_ceil(2)];
+        let input = &mut upper[..end - start];
         if input.len() >= 65536 {
-            output.par_chunks_mut(TILE / 2).zip(input.par_chunks(TILE))
-                .for_each(|(output, input)| output.copy_from_slice(&input[..output.len()]));
+            output
+                .par_chunks_mut(TILE / 2)
+                .zip(input.par_chunks_mut(TILE))
+                .for_each(fold);
         } else {
-            output.chunks_mut(TILE / 2).zip(input.chunks(TILE))
-                .for_each(|(output, input)| output.copy_from_slice(&input[..output.len()]));
+            output
+                .chunks_mut(TILE / 2)
+                .zip(input.chunks_mut(TILE))
+                .for_each(fold);
         }
-        start *= 2;
+        start = end;
     }
-    values.truncate(half);
+    values.truncate(len.div_ceil(2));
 }
 
 #[cfg(test)]
@@ -101,6 +121,15 @@ pub fn prove(
     query: &Query,
     transcript: &mut Transcript,
 ) -> Result<(EoProof, Terminal)> {
+    check(
+        logical.is_power_of_two()
+            && stride.is_power_of_two()
+            && stride <= logical
+            && stride <= 64
+            && !values.is_empty()
+            && values.len() <= logical,
+        "invalid EO dimensions",
+    )?;
     let (positive, negative) = query.cross_terms(values, stride);
     let positive = positive.into_iter().map(Into::into).collect::<Vec<_>>();
     let negative = negative.into_iter().map(Into::into).collect::<Vec<_>>();
@@ -115,42 +144,29 @@ pub fn prove(
     let inverse = inverse(challenge)?;
     let powers = std::iter::successors(Some(F::one()), |p| Some(*p * inverse))
         .take(stride)
+        .map(|power| power.coefficients().map(|c| c.to_canonical_u64() as i32))
         .collect::<Vec<_>>();
-    let mut witness = (0..logical / stride)
-        .into_par_iter()
+    // At most 64 products per coefficient (64 * 128 * (p - 1) < 2^29).
+    let mut witness = values
+        .par_chunks(stride)
         .map(|row| {
-            let start = row * stride;
-            let mut acc = [0i64; 8];
-            for (lane, power) in powers.iter().enumerate() {
-                let value = values.get(start + lane).copied().unwrap_or(0) as i64;
-                for (sum, coefficient) in acc.iter_mut().zip(power.coefficients()) {
-                    *sum += value * coefficient.to_canonical_u64() as i64;
+            let mut acc = [0i32; 8];
+            for (&value, power) in row.iter().zip(&powers) {
+                for (sum, &coefficient) in acc.iter_mut().zip(power) {
+                    *sum += value as i32 * coefficient;
                 }
             }
-            F::from_coefficients(acc.map(|value| B::from_u64(value.rem_euclid(65521) as u64)))
+            F::from_coefficients(acc.map(|v| B::from_u64(v.rem_euclid(65521) as u64)))
         })
         .collect::<Vec<_>>();
-    let mut query_values = query.fold(logical, stride, challenge);
+    let mut folded = FoldedQuery::new(query, &challenges);
     let mut claim = update_claim(query.claim, &positive, &negative, challenge)?;
-    check(
-        dot(&witness, &query_values) == claim,
-        "packed reduction claim mismatch",
-    )?;
-    let mut rounds = Vec::new();
-    while witness.len() > 1 {
-        let cross = witness
-            .par_chunks(2048)
-            .zip(query_values.par_chunks(2048))
-            .map(|(values, query)| {
-                let mut product = values.to_vec();
-                let swapped = query.chunks_exact(2).flat_map(|pair| [pair[1], pair[0]]).collect::<Vec<_>>();
-                F::mul_assign_slice(&mut product, &swapped);
-                product.chunks_exact(2).fold([F::zero(); 2], |sum, pair| [sum[0] + pair[0], sum[1] + pair[1]])
-            })
-            .reduce(
-                || [F::zero(); 2],
-                |left, right| [left[0] + right[0], left[1] + right[1]],
-            );
+    // The suffix remains implicitly zero, but every public round must still
+    // enter the transcript, even after the active prefix reaches length one.
+    let round_count = (logical / stride).ilog2() as usize;
+    let mut rounds = Vec::with_capacity(round_count);
+    for _ in 0..round_count {
+        let cross = folded.cross(&witness);
         let round = [cross[0].into(), cross[1].into()];
         transcript.object(b"binary-cross", &round)?;
         let challenge = transcript.fold_challenge(1);
@@ -158,15 +174,18 @@ pub fn prove(
         claim += cross[0] * challenge + cross[1] * inv;
         challenges.push(challenge);
         fold_in_place(&mut witness, inv);
-        fold_in_place(&mut query_values, challenge);
+        folded.advance(challenge);
         rounds.push(round);
     }
+    let query_value = folded.terminal();
     check(
-        claim == witness[0] * query_values[0] && query.evaluation(&challenges) == query_values[0],
+        witness.len() == 1
+            && claim == witness[0] * query_value
+            && query.evaluation(&challenges) == query_value,
         "EO terminal mismatch",
     )?;
     transcript.scalar(b"terminal-value", witness[0]);
-    transcript.scalar(b"terminal-query", query_values[0]);
+    transcript.scalar(b"terminal-query", query_value);
     let terminal = normalized(&challenges, witness[0])?;
     Ok((
         EoProof {
@@ -174,7 +193,7 @@ pub fn prove(
             negative,
             rounds,
             value: witness[0].into(),
-            query: query_values[0].into(),
+            query: query_value.into(),
         },
         terminal,
     ))
@@ -217,4 +236,90 @@ pub fn verify(
     transcript.scalar(b"terminal-value", value);
     transcript.scalar(b"terminal-query", query_value);
     normalized(&challenges, value)
+}
+
+#[cfg(test)]
+mod implicit_tests {
+    use super::*;
+    use crate::{
+        layout::{Layout, Shape},
+        tbv,
+    };
+
+    #[test]
+    fn implicit_eo_matches_dense_proof_and_transcript() -> Result<()> {
+        // A large tensor exercises parallel tiles. Small, irregular buckets
+        // cross packed row boundaries, and padding terms overlap some buckets.
+        for (rows, stride) in [(1, 64), (8, 16), (4096, 2)] {
+            let shapes = [
+                Shape { rows, cols: 32 },
+                Shape { rows: 31, cols: 31 },
+                Shape { rows: 1, cols: 1 },
+            ];
+            let mut layout = Layout::new(&shapes)?;
+            layout.logical *= 2;
+            let matrices = shapes
+                .iter()
+                .map(|shape| {
+                    (0..shape.rows * shape.cols)
+                        .map(|i| if i % 3 == 0 { i8::MIN } else { i8::MAX })
+                        .collect()
+                })
+                .collect::<Vec<Vec<i8>>>();
+            let values = layout.encode(&matrices)?;
+            let mut rng = Transcript::new();
+            let mut point = |width: usize| {
+                (0..width.next_power_of_two().ilog2())
+                    .map(|_| rng.challenge(b"point"))
+                    .collect::<Vec<_>>()
+            };
+            let points = shapes
+                .iter()
+                .map(|s| (point(s.rows), point(s.cols)))
+                .collect::<Vec<_>>();
+            let claims = tbv::evaluate_claims(&layout, &values, &points)?;
+            let query = tbv::compile(&layout, &claims, &mut rng)?;
+            let mut transcript = Transcript::new();
+            let actual = prove(&values, layout.logical, stride, &query, &mut transcript)?.0;
+
+            // Replay every round with a dense logical witness and dense TBV.
+            let mut dense = Transcript::new();
+            absorb_packed(&mut dense, &actual.positive, &actual.negative)?;
+            let challenge = dense.fold_challenge(stride.ilog2() as usize);
+            let mut query_values = query.fold(layout.logical, stride, challenge);
+            let mut witness = values.iter().copied().map(lift).collect::<Vec<_>>();
+            witness.resize(layout.logical, F::zero());
+            let mut power = inverse(challenge)?;
+            for _ in 0..stride.ilog2() {
+                witness = witness
+                    .chunks_exact(2)
+                    .map(|v| v[0] + power * v[1])
+                    .collect();
+                power *= power;
+            }
+            assert_eq!(actual.rounds.len(), witness.len().ilog2() as usize);
+            for round in &actual.rounds {
+                let mut expected = [F::zero(); 2];
+                for (v, w) in witness.chunks_exact(2).zip(query_values.chunks_exact(2)) {
+                    expected[0] += v[0] * w[1];
+                    expected[1] += v[1] * w[0];
+                }
+                assert_eq!(*round, expected.map(Scalar::from));
+                dense.object(b"binary-cross", round)?;
+                let r = dense.fold_challenge(1);
+                let inv = inverse(r)?;
+                witness = witness.chunks_exact(2).map(|v| v[0] + inv * v[1]).collect();
+                query_values = query_values
+                    .chunks_exact(2)
+                    .map(|v| v[0] + r * v[1])
+                    .collect();
+            }
+            assert_eq!(actual.value.field()?, witness[0]);
+            assert_eq!(actual.query.field()?, query_values[0]);
+            dense.scalar(b"terminal-value", witness[0]);
+            dense.scalar(b"terminal-query", query_values[0]);
+            assert_eq!(transcript.state(), dense.state());
+        }
+        Ok(())
+    }
 }

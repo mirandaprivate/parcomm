@@ -2,24 +2,15 @@
 //! Secret scalars and Merkle roots are encoded as canonical JSON in circuit.
 
 use anyhow::{Result, anyhow};
-use binius_circuits::blake2s::blake2s_compress;
+use binius_circuits::blake3::{blake3_compress, IV, CHUNK_START, CHUNK_END, PARENT, ROOT};
 use binius_frontend::{CircuitBuilder, Wire};
-use blake2::{Blake2s256, Digest as _};
+use mikros_qafold::{ProtocolHash, Digest as _};
 
 use crate::field::{F65521, KOALA_BEAR, PrimeField};
-use crate::hashes::{Blake2s, Digest, word_bytes};
+use crate::hashes::{Blake3, Digest, word_bytes};
 use crate::pcs_algebra::Extension;
 
-const BLAKE2S_IV: [u64; 8] = [
-    0x6a09_e667 ^ 0x0101_0020,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
+
 const CHALLENGE_ATTEMPTS: usize = 8;
 
 pub struct Transcript {
@@ -45,7 +36,7 @@ impl Transcript {
             ),
             _ => return Err(anyhow!("unsupported ParComm transcript field")),
         };
-        let hash = Blake2s256::digest(initial_domain);
+        let hash = ProtocolHash::digest(initial_domain);
         let state = std::array::from_fn(|i| {
             builder.add_constant_64(
                 u32::from_le_bytes(hash[4 * i..4 * i + 4].try_into().unwrap()).into(),
@@ -123,8 +114,8 @@ impl Transcript {
         output
     }
 
-    fn prefix(&self, builder: &mut CircuitBuilder, label: &[u8], state: &Digest) -> Blake2s {
-        let mut hash = Blake2s::new(builder);
+    fn prefix(&self, builder: &mut CircuitBuilder, label: &[u8], state: &Digest) -> Blake3 {
+        let mut hash = Blake3::new(builder);
         let bytes = word_bytes(builder, state, 4);
         hash.absorb(builder, &bytes);
         hash.append_const(builder, &(label.len() as u64).to_le_bytes());
@@ -158,7 +149,7 @@ impl Transcript {
         prefix.extend(const_wires(builder, label));
         prefix.extend(word_bytes(builder, &[data.length], 8));
         let message = PackedBytes::fixed(builder, &prefix).concat(builder, data);
-        self.state = variable_blake2s(builder, message);
+        self.state = variable_blake3(builder, message);
     }
 
     fn sample(
@@ -451,44 +442,67 @@ fn decimal_byte(builder: &CircuitBuilder, byte: Wire) -> PackedBytes {
     }
 }
 
-fn variable_blake2s(builder: &mut CircuitBuilder, message: PackedBytes) -> Digest {
+/// Hash the private-length, zero-padded JSON encoding without disclosing
+/// the number of chunks. Tree shape depends only on the public capacity.
+/// Within each subtree an absent right child promotes the left child.
+fn variable_blake3(builder: &mut CircuitBuilder, message: PackedBytes) -> Digest {
     assert!(message.maximum <= u32::MAX as usize);
-    let zero = builder.add_constant_64(0);
-    let low_mask = builder.add_constant_64(u32::MAX.into());
-    let mut state = BLAKE2S_IV.map(|word| builder.add_constant_64(word));
-    let blocks = message.maximum.max(1).div_ceil(64);
-    for block in 0..blocks {
-        let words = std::array::from_fn(|i| {
-            let word = message
-                .words
-                .get(8 * block + i / 2)
-                .copied()
-                .unwrap_or(zero);
-            if i % 2 == 0 {
-                builder.band(word, low_mask)
-            } else {
-                builder.shr(word, 32)
-            }
-        });
-        let end = (block + 1) * 64;
-        let end_word = builder.add_constant_64(end as u64);
-        if end < message.minimum {
-            state = blake2s_compress(builder, &state, &words, end_word, zero, zero);
-            continue;
+    let c = |x: usize| builder.add_constant_64(x as u64);
+    let zero = c(0);
+    let low_mask = c(u32::MAX as usize);
+    let iv = IV.map(|x| c(x as usize));
+    let mut nodes = Vec::with_capacity(message.maximum.max(1).div_ceil(1024));
+    for chunk in 0..message.maximum.max(1).div_ceil(1024) {
+        let mut state = iv;
+        let start = 1024 * chunk;
+        let blocks = (message.maximum.max(1) - start).min(1024).div_ceil(64);
+        for index in 0..blocks {
+            let offset = start + 64 * index;
+            let words = std::array::from_fn(|i| {
+                let word = message.words.get(offset / 8 + i / 2).copied().unwrap_or(zero);
+                if i % 2 == 0 { builder.band(word, low_mask) } else { builder.shr(word, 32) }
+            });
+            let active = if offset == 0 { None } else {
+                Some(builder.icmp_ult(c(offset), message.length))
+            };
+            let last = builder.icmp_ult(message.length, c(offset + 65));
+            let remaining = builder.isub_bin_bout(message.length, c(offset), zero).0;
+            let len = builder.select(last, remaining, c(64));
+            // Inactive rows are also constrained by M4. Never let an
+            // underflowed subtraction enter a canonical 32-bit port.
+            let len = active.map_or(len, |present| builder.select(present, len, zero));
+            let base = if index == 0 { CHUNK_START } else { 0 };
+            let normal = base | if index == 15 { CHUNK_END } else { 0 };
+            let final_flags = base | CHUNK_END | if chunk == 0 { ROOT } else { 0 };
+            let flags = builder.select(last, c(final_flags as usize), c(normal as usize));
+            let next = blake3_compress(builder, state, words, c(chunk), len, flags);
+            state = active.map_or(next, |present| std::array::from_fn(|i| {
+                builder.select(present, next[i], state[i])
+            }));
         }
-        let final_block = builder.icmp_ult(message.length, builder.add_constant_64(end as u64 + 1));
-        let t0 = builder.select(final_block, message.length, end_word);
-        let final_flag = builder.select(final_block, low_mask, zero);
-        let next = blake2s_compress(builder, &state, &words, t0, zero, final_flag);
-        if block == 0 || block * 64 < message.minimum {
-            state = next;
-        } else {
-            let start = builder.add_constant_64((block * 64) as u64);
-            let active = builder.icmp_ult(start, message.length);
-            state = std::array::from_fn(|i| builder.select(active, next[i], state[i]));
-        }
+        nodes.push(state);
     }
-    state
+    let mut span = 1024;
+    while nodes.len() > 1 {
+        let mut next = Vec::with_capacity(nodes.len().div_ceil(2));
+        for (index, pair) in nodes.chunks(2).enumerate() {
+            if pair.len() == 1 {
+                next.push(pair[0]);
+                continue;
+            }
+            let present = builder.icmp_ult(c((2 * index + 1) * span), message.length);
+            let flags = if index == 0 {
+                builder.select(builder.icmp_ult(message.length, c(2 * span + 1)),
+                    c((PARENT | ROOT) as usize), c(PARENT as usize))
+            } else { c(PARENT as usize) };
+            let block = std::array::from_fn(|i| pair[i / 8][i % 8]);
+            let joined = blake3_compress(builder, iv, block, zero, c(64), flags);
+            next.push(std::array::from_fn(|i| builder.select(present, joined[i], pair[0][i])));
+        }
+        nodes = next;
+        span *= 2;
+    }
+    nodes[0]
 }
 
 #[cfg(test)]
@@ -498,7 +512,7 @@ mod tests {
     use mikros_qafold::{FullPrime65521Ext8, ShortBaseField, koalabear::KoalaBearExt4};
 
     fn cpu_bytes(state: &mut [u8; 32], label: &[u8], bytes: &[u8]) {
-        let mut hash = Blake2s256::new();
+        let mut hash = ProtocolHash::new();
         hash.update(*state);
         hash.update((label.len() as u64).to_le_bytes());
         hash.update(label);
@@ -552,7 +566,7 @@ mod tests {
         prefix.extend_from_slice(br#"],"roots":["#);
         let suffix = b"]}";
         let claims = br#"[{"row":[[1,2,3]],"col":[],"value":[0]}]"#;
-        let initial: [u8; 32] = Blake2s256::digest(domain).into();
+        let initial: [u8; 32] = ProtocolHash::digest(domain).into();
         let mut root = [0u8; 32];
         let mut counter = 0;
         let (mut state, batch) = (0..10_000u64)
@@ -659,18 +673,48 @@ mod tests {
     }
 
     #[test]
+    fn private_length_crosses_chunk_and_subtree_boundaries() {
+        const MAX: usize = 3073;
+        let mut builder = CircuitBuilder::new();
+        let words: Vec<_> = (0..MAX.div_ceil(8)).map(|_| builder.add_witness()).collect();
+        let length = builder.add_witness();
+        let result = variable_blake3(&mut builder, PackedBytes {
+            words: words.clone(), length, minimum: 0, maximum: MAX,
+        });
+        let expected = [(); 8].map(|_| builder.add_inout());
+        for (wire, reference) in result.into_iter().zip(expected) {
+            builder.assert_eq("BLAKE3 private length", wire, reference);
+        }
+        let circuit = builder.build();
+        for len in [0, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 3072, MAX] {
+            let mut data: Vec<_> = (0..len).map(|i| (i * 37 + i / 13) as u8).collect();
+            let digest = ProtocolHash::digest(&data);
+            data.resize(words.len() * 8, 0);
+            let mut witness = circuit.new_witness_filler();
+            witness[length] = Word::from_u64(len as u64);
+            for (&word, bytes) in words.iter().zip(data.chunks_exact(8)) {
+                witness[word] = Word::from_u64(u64::from_le_bytes(bytes.try_into().unwrap()));
+            }
+            for (wire, bytes) in expected.into_iter().zip(digest.chunks_exact(4)) {
+                witness[wire] = Word::from_u64(u32::from_le_bytes(bytes.try_into().unwrap()).into());
+            }
+            circuit.populate_wire_witness(&mut witness).unwrap();
+        }
+    }
+
+    #[test]
     fn variable_digest_handles_empty_and_full_blocks() {
         let mut builder = CircuitBuilder::new();
         let bytes: Vec<_> = (0..31).map(|_| builder.add_witness()).collect();
         let json = json_byte_array(&builder, &bytes);
-        let digest = variable_blake2s(&mut builder, json);
+        let digest = variable_blake3(&mut builder, json);
         let expected: Digest = std::array::from_fn(|_| builder.add_inout());
         for (wire, expected) in digest.into_iter().zip(expected) {
             builder.assert_eq("variable JSON digest", wire, expected);
         }
         let empty_input = PackedBytes::constant(&builder, b"");
-        let empty_digest = variable_blake2s(&mut builder, empty_input);
-        let cpu_empty = Blake2s256::digest(b"");
+        let empty_digest = variable_blake3(&mut builder, empty_input);
+        let cpu_empty = ProtocolHash::digest(b"");
         for (wire, bytes) in empty_digest.into_iter().zip(cpu_empty.chunks_exact(4)) {
             let expected =
                 builder.add_constant_64(u32::from_le_bytes(bytes.try_into().unwrap()).into());
@@ -680,7 +724,7 @@ mod tests {
         for (first, count) in [(0, 0), (10, 1), (10, 2), (100, 31), (255, 31)] {
             let mut data = [0u8; 31];
             data[..count].fill(first);
-            let digest = Blake2s256::digest(serde_json::to_vec(&data).unwrap());
+            let digest = ProtocolHash::digest(serde_json::to_vec(&data).unwrap());
             let mut witness = circuit.new_witness_filler();
             for (&wire, byte) in bytes.iter().zip(data) {
                 witness[wire] = Word::from_u64(byte.into());

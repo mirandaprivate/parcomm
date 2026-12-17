@@ -8,6 +8,7 @@ rejection tests. No negative test generates a new proof.
 """
 import argparse
 import hashlib
+from blake3 import blake3
 import json
 import math
 import os
@@ -27,7 +28,7 @@ CONFIG = dict(chunk_log=10, interleave_log=1, packed_log=4, terminal_log=7, quer
 
 def binding(public, claims, version=1):
     # Independently reconstruct the transcript binding from the two records.
-    prefix = f"ParComm/M4/collection-v4/outer-matrix/v{version}PCOUT{version:03}".encode()
+    prefix = f"ParComm/M4/collection-v4/outer-matrix/v{version}PCB3V{version:03}".encode()
     parameters = [14, 14, 16, 16, 10] if version >= 3 else [14, 14, 16]
     if version >= 5:
         parameters.extend([127, 128])
@@ -35,7 +36,7 @@ def binding(public, claims, version=1):
         parameters.extend([2, 32])
     if version == 7:
         parameters.extend([39, 4])
-    return hashlib.blake2s(prefix + bytes(parameters) + canonical([public, claims])).digest()
+    return blake3(prefix + bytes(parameters) + canonical([public, claims])).digest()
 
 
 def private_points(width, shapes):
@@ -77,7 +78,7 @@ def check_public(output, name, capacity, threads, record, markers, version=1, *,
             "independent outer verification missing or inconsistent")
     encoded = proof.read_bytes()
     require(hashlib.sha256(encoded).hexdigest() == record["proof_sha256"], "wrong verified proof")
-    require(encoded[:8] == f"PCOUT{version:03}".encode()
+    require(encoded[:8] == f"PCB3V{version:03}".encode()
             and encoded[8:40] == binding(public, claims, version)
             and int.from_bytes(encoded[40:48], "little") == len(encoded) - 48 > (16 if version >= 5 else 0),
             "invalid proof framing or statement binding")
@@ -87,7 +88,7 @@ def check_public(output, name, capacity, threads, record, markers, version=1, *,
 
 def check_metrics(record, sampled, version=1):
     native, outer, verifier = record["native"], record["wrapper"], record["verifier"]
-    require(outer["blake2s_compressions"] > 0 and outer["extension_products"] > 0
+    require(outer["blake3_compressions"] > 0 and outer["extension_products"] > 0
             and outer["modular_sums"] > 0 and outer["physical_port_words"] < outer["logical_port_words"],
             "missing repeated template or shared sources")
     if version >= 5:
@@ -96,7 +97,7 @@ def check_metrics(record, sampled, version=1):
                     and receipt["fri_queries"] == 232 and receipt["fri_log_inverse_rate"] == 1,
                     "incorrect masked additive FRI policy")
         hash_limit = 32768 if version >= 6 else 16384
-        require(outer["hash_batches"] == (outer["blake2s_compressions"] + hash_limit - 1) // hash_limit,
+        require(outer["hash_batches"] == (outer["blake3_compressions"] + hash_limit - 1) // hash_limit,
                 "incorrect hash batch count")
     if version >= 3:
         # The small test cases may never call a 128- or 256-term dot.

@@ -2,7 +2,7 @@
 //!
 //! This module is a child of `qafold_short_pc`. A carry message is encoded by
 //! either the scalar extension of a base-field random-foldable generator or a
-//! direct lower-level QA interleaving. Its row commitment uses the same BLAKE2s
+//! direct lower-level QA interleaving. Its row commitment uses the same BLAKE3
 //! extension-row format as recursive PCS rounds.
 
 use super::*;
@@ -32,7 +32,7 @@ pub(super) struct ShortQaDerivedCarryCache<B: ShortBaseField> {
     encoding_message_rows: usize,
     encoded_rows: usize,
     physical_cols: usize,
-    tree: Blake2sMerkleTree,
+    tree: Blake3MerkleTree,
 }
 
 impl<B: ShortBaseField> ShortQaDerivedCarryCache<B> {

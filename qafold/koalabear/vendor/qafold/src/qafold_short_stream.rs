@@ -2,7 +2,43 @@
 //! This is a storage strategy for the native PCS: roots, transcripts, queries,
 //! recursive reductions and Decide are identical to the dense coefficient path.
 use super::*;
-use blake2s_simd::rows::{RowBatch, ROWS as HASH_ROWS};
+use crate::protocol_hash::rows::{RowBatch, HASH_ROWS};
+
+#[cfg(target_arch = "x86_64")]
+#[path = "row_hash_128.rs"]
+mod row_hash_128;
+
+// Only the concrete extension with a transparent, padding-free array of
+// canonical limbs can bypass serialization. Width alone is not sufficient.
+#[cfg(target_arch = "x86_64")]
+fn canonical_payload<B: ShortBaseField>(values: &[B]) -> Option<&[u8]> {
+    use core::any::TypeId;
+    if TypeId::of::<B>() != TypeId::of::<crate::koalabear::KoalaBearExt4>() {
+        return None;
+    }
+    // SAFETY: x86_64 is little endian. The checked type is repr(transparent)
+    // over an array of repr(transparent) integers. Every byte is initialized
+    // and the immutable byte view borrows exactly the original slice.
+    Some(unsafe {
+        core::slice::from_raw_parts(values.as_ptr().cast::<u8>(), core::mem::size_of_val(values))
+    })
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn packed_rows_use_only_exact_canonical_little_endian_payloads() {
+    type Packed = crate::koalabear::KoalaBearExt4;
+    let values: Vec<_> = (0..32).map(|i| {
+        let wire: [u8; 16] = std::array::from_fn(|j| ((i * 19 + j * 37) % 127) as u8);
+        <Packed as ShortBaseField>::from_canonical_bytes(&wire).unwrap()
+    }).collect();
+    let mut expected = vec![0u8; values.len() * 16];
+    for (value, output) in values.iter().zip(expected.chunks_exact_mut(16)) {
+        <Packed as ShortBaseField>::write_canonical_bytes(*value, output).unwrap();
+    }
+    assert_eq!(canonical_payload(&values), Some(expected.as_slice()));
+    assert_eq!(canonical_payload::<crate::Prime65521>(&[]), None);
+}
 
 // One row-major work batch shares butterfly scheduling and hash-state scans.
 // This is only a workspace width: all batches contribute to the same root.
@@ -47,7 +83,7 @@ fn gather_columns<B: ShortBaseField, T: Fn(usize, &mut [B]) -> Result<(), Error>
 fn update_zero_columns<B: ShortBaseField>(
     hashes: &mut [RowBatch], columns: usize,
 ) -> Result<(), Error> {
-    if columns == 0 { return Ok(()); }
+    if columns == 0 || hashes.is_empty() { return Ok(()); }
     let mut bytes = vec![0u8; columns * B::CANONICAL_BYTES];
     for value in bytes.chunks_exact_mut(B::CANONICAL_BYTES) {
         B::zero().write_canonical_bytes(value)?;
@@ -93,8 +129,11 @@ fn compact_zero_suffix<F: ShortFieldElement>(message: &mut [F], width: usize) ->
     compact_width
 }
 
+#[path = "qafold_short_cache.rs"]
+mod retained;
+
 pub struct ShortQaStreamedCache {
-    tree: Blake2sMerkleTree,
+    tree: Blake3MerkleTree,
     rows: usize,
     columns: usize,
     profile: [u8; 32],
@@ -110,6 +149,77 @@ pub(super) struct StreamedTop<B: ShortBaseField> {
     pub(super) terminal: Option<Vec<B::Extension>>,
     pub(super) reduction: VerifiedRound<B::Extension>,
     pub(super) prepared: Option<PreparedExtensionRound<B>>,
+}
+
+
+/// The top round needs two products separated by Fiat-Shamir. A compact
+/// witness can compute both by row tile without materializing whole columns.
+/// The caller still commits to, and challenges, the full public width.
+pub(crate) trait TopProducts<B: ShortBaseField> {
+    fn active_columns(&self, columns: usize) -> usize { columns }
+    fn opening_vector(&self, weights: &[B::Extension], columns: usize)
+        -> Result<Vec<B::Extension>, Error>;
+    fn freivalds_fold(&self, rows: usize, weights: &[B::Extension])
+        -> Result<Vec<B::Extension>, Error>;
+}
+
+// Compatibility path for callers providing one complete column at a time.
+impl<B: ShortBaseField, T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync> TopProducts<B> for T {
+    fn opening_vector(&self, row_weights: &[B::Extension], columns: usize)
+        -> Result<Vec<B::Extension>, Error>
+    {
+        let mut message = vec![B::zero(); row_weights.len()];
+        // Reuse the field's existing vector multiplication and prepared constants.
+        // Query-dependent preparation is inside opening time, never setup time.
+        let prepared_weights = B::Extension::prepare_encoding_multipliers(row_weights);
+        let mut opening_vector = Vec::with_capacity(columns);
+        const DOT_TILE: usize = 4096;
+        for index in 0..columns {
+            self(index, &mut message)?;
+            let product_sum = |scratch: &mut Vec<B::Extension>, (tile, (input, weights)): (usize, (&[B], &[B::Extension]))| {
+                let products = &mut scratch[..input.len()];
+                for (product, &input) in products.iter_mut().zip(input) {
+                    *product = B::Extension::from_base(input);
+                }
+                match &prepared_weights {
+                    Some(prepared) => B::Extension::mul_assign_prepared_slice(products, weights, prepared, tile * DOT_TILE),
+                    None => B::Extension::mul_assign_slice(products, weights),
+                }
+                products.iter().copied().fold(B::Extension::zero(), |sum, product| sum + product)
+            };
+            #[cfg(feature = "parallel")]
+            let value = message.par_chunks(DOT_TILE).zip(row_weights.par_chunks(DOT_TILE)).enumerate()
+                .map_init(|| vec![B::Extension::zero(); DOT_TILE], product_sum)
+                .reduce(B::Extension::zero, |left, right| left + right);
+            #[cfg(not(feature = "parallel"))]
+            let value = {
+                let mut scratch = vec![B::Extension::zero(); DOT_TILE];
+                message.chunks(DOT_TILE).zip(row_weights.chunks(DOT_TILE)).enumerate()
+                    .map(|tile| product_sum(&mut scratch, tile))
+                    .fold(B::Extension::zero(), |sum, product| sum + product)
+            };
+            opening_vector.push(value);
+        }
+        Ok(opening_vector)
+    }
+
+    fn freivalds_fold(&self, rows: usize, freivalds: &[B::Extension])
+        -> Result<Vec<B::Extension>, Error>
+    {
+        let mut message = vec![B::zero(); rows];
+        let mut folded = vec![B::Extension::zero(); rows];
+        for (index, &weight) in freivalds.iter().enumerate() {
+            self(index, &mut message)?;
+            let add = |(output, values): (&mut [B::Extension], &[B])| {
+                B::Extension::mul_add_base_slice(output, values, weight);
+            };
+            #[cfg(feature = "parallel")]
+            folded.par_chunks_mut(4096).zip(message.par_chunks(4096)).for_each(add);
+            #[cfg(not(feature = "parallel"))]
+            add((&mut folded, &message));
+        }
+        Ok(folded)
+    }
 }
 
 impl<B: ShortBaseField> ShortQaFoldPC<B> {
@@ -130,7 +240,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
     ) -> Result<(ShortQaFoldCommitment, ShortQaStreamedCache), Error>
     where T: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
     {
-        self.commit_rows_and_sample(pp, row_block, &[], &mut [])
+        self.commit_rows_and_sample(pp, row_block, pp.sequence.base_columns()?, &[], &mut [])
     }
 
     /// Encode all interleaved columns together in one row-major workspace.
@@ -179,7 +289,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
         // Every final row is contiguous and complete. Hash it once, in parallel,
-        // with the existing canonical framing and SIMD BLAKE2s implementation.
+        // with the existing canonical framing and SIMD BLAKE3 implementation.
         let leaves = hash_encoded_rows_ordered::<B, _, true>(
             &encoded, rows, columns, B::CANONICAL_BYTES, LEAF_BASE_DOMAIN,
             |value, output| value.write_canonical_bytes(output), Vec::new())?;
@@ -191,7 +301,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let hash_rows_and_sample_s = started.elapsed().as_secs_f64();
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
-        let tree = Blake2sMerkleTree::from_leaves(leaves)?;
+        let tree = Blake3MerkleTree::from_leaves(leaves)?;
         #[cfg(feature = "profile-encoding")]
         eprintln!("FULL_MATRIX_COMMIT columns={columns} rows={rows} workspace_bytes={} allocation_s={allocation_s:.9} source_s={source_s:.9} encode_s={encode_s:.9} hash_rows_and_sample_s={hash_rows_and_sample_s:.9} tree_s={:.9}",
             entries * core::mem::size_of::<B>(), started.elapsed().as_secs_f64());
@@ -202,8 +312,8 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
 
     // Queries are already transcript-derived. Capture them while reconstructing
     // the original tree, so recompute opening never needs a second encoding pass.
-    fn commit_rows_and_sample<T>(
-        &self, pp: &ShortQaFoldParameters<B>, row_block: T,
+    pub(crate) fn commit_rows_and_sample<T>(
+        &self, pp: &ShortQaFoldParameters<B>, row_block: T, active: usize,
         indices: &[usize], sampled: &mut [Vec<B>],
     ) -> Result<(ShortQaFoldCommitment, ShortQaStreamedCache), Error>
     where T: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
@@ -212,7 +322,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let code = pp.sequence.top_code()?;
         let rows = code.codeword_len()?;
         let columns = pp.sequence.base_columns()?;
-        if indices.len() != sampled.len() || indices.iter().any(|&index| index >= rows)
+        if active > columns || indices.len() != sampled.len() || indices.iter().any(|&index| index >= rows)
             || sampled.iter().any(|row| row.len() != columns) {
             return Err(Error::EncodingError);
         }
@@ -222,25 +332,42 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let mut prefix_bytes = Vec::new();
         append_hash_frame(&mut prefix_bytes, b"domain", LEAF_BASE_DOMAIN);
         append_hash_frame(&mut prefix_bytes, b"width", &(columns as u64).to_le_bytes());
-        let mut prefix = blake2s_simd::Params::new().to_state();
-        prefix.update(&prefix_bytes);
+        let batch_columns = work_columns::<B>(rows, columns)?;
+        // Only the 128-column layout has the fixed BLAKE3 chunk geometry.
+        // The compact and generic states are never allocated simultaneously.
+        #[cfg(target_arch = "x86_64")]
+        let mut wide = if columns == 128 && batch_columns == 8 && prefix_bytes.len() == 75
+            && rows % row_hash_128::LANES == 0 && B::CANONICAL_BYTES == 16
+            && canonical_payload::<B>(&[]).is_some() && row_hash_128::available() {
+            let init = row_hash_128::Batch::new(&prefix_bytes);
+            let groups = rows / row_hash_128::LANES;
+            #[cfg(feature = "parallel")]
+            let states: Vec<_> = (0..groups).into_par_iter().map(|_| init.clone()).collect();
+            #[cfg(not(feature = "parallel"))]
+            let states = vec![init; groups];
+            Some(states)
+        } else { None };
+        #[cfg(target_arch = "x86_64")]
+        let generic_rows = if wide.is_some() { 0 } else { rows };
+        #[cfg(not(target_arch = "x86_64"))]
+        let generic_rows = rows;
+        let prefix = RowBatch::prefix(&prefix_bytes);
         // Parallel initialization distributes first touches over the workers.
         #[cfg(feature = "parallel")]
-        let mut hashes: Vec<_> = (0..rows.div_ceil(HASH_ROWS)).into_par_iter()
+        let mut hashes: Vec<_> = (0..generic_rows.div_ceil(HASH_ROWS)).into_par_iter()
             .map(|tile| RowBatch::new(&prefix, HASH_ROWS.min(rows - tile * HASH_ROWS))).collect();
         #[cfg(not(feature = "parallel"))]
-        let mut hashes: Vec<_> = (0..rows.div_ceil(HASH_ROWS))
+        let mut hashes: Vec<_> = (0..generic_rows.div_ceil(HASH_ROWS))
             .map(|tile| RowBatch::new(&prefix, HASH_ROWS.min(rows - tile * HASH_ROWS))).collect();
         // Chunks are work buffers only. Every column uses the same global QA code,
         // and rows absorb columns in canonical order into one shared Merkle tree.
         // Up to eight columns share one row-major butterfly work batch.
-        let batch_columns = work_columns::<B>(rows, columns)?;
         let mut encoded = zeroed_field_vec::<B>(rows.checked_mul(batch_columns).ok_or(Error::EncodingError)?);
         #[cfg(feature = "profile-encoding")]
         let mut stages = [std::time::Duration::ZERO; 3];
         let mut pending_zero_columns = 0;
         let mut zero_columns = 0;
-        for first in (0..columns).step_by(batch_columns) {
+        for first in (0..active).step_by(batch_columns) {
             let width = batch_columns.min(columns - first);
             let encoded = &mut encoded[..rows * width];
             #[cfg(feature = "profile-encoding")]
@@ -274,6 +401,25 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             { stages[1] += started.elapsed(); }
             #[cfg(feature = "profile-encoding")]
             let started = std::time::Instant::now();
+            #[cfg(target_arch = "x86_64")]
+            if let Some(states) = wide.as_mut() {
+                let data = canonical_payload(&encoded[..rows * encoded_width]).unwrap();
+                let tile_bytes = row_hash_128::LANES * encoded_width * B::CANONICAL_BYTES;
+                let index = first / batch_columns;
+                let start = (first - pending_zero_columns) / batch_columns;
+                let update = |(state, bytes): (&mut row_hash_128::Batch, &[u8])| {
+                    state.zeros(start, index);
+                    state.update(index, bytes);
+                };
+                #[cfg(feature = "parallel")]
+                states.par_iter_mut().zip_eq(data.par_chunks_exact(tile_bytes)).for_each(update);
+                #[cfg(not(feature = "parallel"))]
+                states.iter_mut().zip(data.chunks_exact(tile_bytes)).for_each(update);
+                pending_zero_columns = 0;
+                #[cfg(feature = "profile-encoding")]
+                { stages[2] += started.elapsed(); }
+                continue;
+            }
             update_zero_columns::<B>(&mut hashes, pending_zero_columns)?;
             pending_zero_columns = 0;
             let row_bytes = width * B::CANONICAL_BYTES;
@@ -305,6 +451,14 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             #[cfg(feature = "profile-encoding")]
             { stages[2] += started.elapsed(); }
         }
+        // Skip even filling the all-zero batches. The last mixed batch has
+        // already absorbed its entire width, including its own zero suffix.
+        let processed = active.next_multiple_of(batch_columns).min(columns);
+        pending_zero_columns += columns - processed;
+        zero_columns += columns - processed;
+        for row in sampled.iter_mut() {
+            row[processed..].fill(B::zero());
+        }
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
         update_zero_columns::<B>(&mut hashes, pending_zero_columns)?;
@@ -321,7 +475,17 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         leaves.chunks_mut(HASH_ROWS).zip(&hashes)
             .for_each(|(output, hash)| hash.finalize(output));
         drop(hashes);
-        let tree = Blake2sMerkleTree::from_leaves(leaves)?;
+        #[cfg(target_arch = "x86_64")]
+        if let Some(mut states) = wide {
+            let start = (columns - pending_zero_columns) / batch_columns;
+            #[cfg(feature = "parallel")]
+            states.par_iter_mut().zip_eq(leaves.par_chunks_exact_mut(row_hash_128::LANES))
+                .for_each(|(state, output)| state.finish(start, output));
+            #[cfg(not(feature = "parallel"))]
+            states.iter_mut().zip(leaves.chunks_exact_mut(row_hash_128::LANES))
+                .for_each(|(state, output)| state.finish(start, output));
+        }
+        let tree = Blake3MerkleTree::from_leaves(leaves)?;
         #[cfg(feature = "profile-encoding")]
         eprintln!("STREAM_COMMIT columns={columns} rows={rows} batch_columns={batch_columns} zero_columns={zero_columns} source_s={:.9} encode_s={:.9} hash_update_s={:.9} hash_finalize_tree_s={:.9}",
             stages[0].as_secs_f64(), stages[1].as_secs_f64(), stages[2].as_secs_f64(), started.elapsed().as_secs_f64());
@@ -401,14 +565,14 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         self.open_rows_impl(pp, commitment, point, None, column, row_block, true, true)
     }
 
-    fn open_rows_impl<T, R>(
+    pub(crate) fn open_rows_impl<T, R>(
         &self, pp: &ShortQaFoldParameters<B>, commitment: &ShortQaFoldCommitment,
         point: &[B::Extension], cache: Option<ShortQaStreamedCache>, column: T, row_block: R,
         boolean_columns: bool, full_matrix: bool,
     ) -> Result<(B::Extension, ShortQaFoldOpeningProof<B>,
         ShortQaFoldVerificationReduction<B::Extension>), Error>
     where
-        T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync,
+        T: TopProducts<B>,
         R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
     {
         let top = self.stream_top(pp, commitment, point, cache, column, row_block,
@@ -424,7 +588,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         boolean_columns: bool, full_matrix: bool, mut transcript: ShortTranscriptWriter<B>,
     ) -> Result<StreamedTop<B>, Error>
     where
-        T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync,
+        T: TopProducts<B>,
         R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
     {
         validate_parameters(self, pp)?;
@@ -443,41 +607,9 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let column_weights = tensor_weights(&point[..column_log]);
         let mut row_weights = if boolean_columns { boolean_weights(&point[column_log..]) }
             else { tensor_weights(&point[column_log..]) };
-        let mut message = vec![B::zero(); rows];
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
-        // Reuse the field's existing vector multiplication and prepared constants.
-        // Query-dependent preparation is inside opening time, never setup time.
-        let prepared_weights = B::Extension::prepare_encoding_multipliers(&row_weights);
-        let mut opening_vector = Vec::with_capacity(columns);
-        const DOT_TILE: usize = 4096;
-        for index in 0..columns {
-            column(index, &mut message)?;
-            let product_sum = |scratch: &mut Vec<B::Extension>, (tile, (input, weights)): (usize, (&[B], &[B::Extension]))| {
-                let products = &mut scratch[..input.len()];
-                for (product, &input) in products.iter_mut().zip(input) {
-                    *product = B::Extension::from_base(input);
-                }
-                match &prepared_weights {
-                    Some(prepared) => B::Extension::mul_assign_prepared_slice(products, weights, prepared, tile * DOT_TILE),
-                    None => B::Extension::mul_assign_slice(products, weights),
-                }
-                products.iter().copied().fold(B::Extension::zero(), |sum, product| sum + product)
-            };
-            #[cfg(feature = "parallel")]
-            let value = message.par_chunks(DOT_TILE).zip(row_weights.par_chunks(DOT_TILE)).enumerate()
-                .map_init(|| vec![B::Extension::zero(); DOT_TILE], product_sum)
-                .reduce(B::Extension::zero, |left, right| left + right);
-            #[cfg(not(feature = "parallel"))]
-            let value = {
-                let mut scratch = vec![B::Extension::zero(); DOT_TILE];
-                message.chunks(DOT_TILE).zip(row_weights.chunks(DOT_TILE)).enumerate()
-                    .map(|tile| product_sum(&mut scratch, tile))
-                    .fold(B::Extension::zero(), |sum, product| sum + product)
-            };
-            opening_vector.push(value);
-        }
-        drop(prepared_weights);
+        let opening_vector = column.opening_vector(&row_weights, columns)?;
         #[cfg(feature = "profile-encoding")]
         eprintln!("STREAM_OPEN opening_vector_s={:.9}", started.elapsed().as_secs_f64());
         let claimed_value = inner_product(&opening_vector, &column_weights)?;
@@ -495,17 +627,7 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         let freivalds_value = inner_product(&opening_vector, &freivalds)?;
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
-        let mut folded = vec![B::Extension::zero(); rows];
-        for (index, &weight) in freivalds.iter().enumerate() {
-            column(index, &mut message)?;
-            let add = |(output, values): (&mut [B::Extension], &[B])| {
-                B::Extension::mul_add_base_slice(output, values, weight);
-            };
-            #[cfg(feature = "parallel")]
-            folded.par_chunks_mut(4096).zip(message.par_chunks(4096)).for_each(add);
-            #[cfg(not(feature = "parallel"))]
-            add((&mut folded, &message));
-        }
+        let mut folded = column.freivalds_fold(rows, &freivalds)?;
         if boolean_columns {
             // Mobius is linear: transform the fold once, not every source column.
             crate::qafold_short::mobius_rows(&mut folded, 1);
@@ -514,7 +636,6 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
         }
         #[cfg(feature = "profile-encoding")]
         eprintln!("STREAM_OPEN freivalds_fold_s={:.9}", started.elapsed().as_secs_f64());
-        drop(message);
         let top_level = pp.sequence.codes().len() - 1;
         let next_code = top_level
             .checked_sub(1)
@@ -534,41 +655,28 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
             RowSelection::Partial(sample_without_replacement(count, encoded_rows, seed)?)
         };
         let indices: Vec<_> = selection.iter().collect();
-        let mut sampled = vec![vec![B::zero(); columns]; indices.len()];
-        // Only the sampled rows survive this pass, not a second matrix commitment.
         #[cfg(feature = "profile-encoding")]
         let started = std::time::Instant::now();
-        let cache = if let Some(cache) = cache {
-            let batch_columns = work_columns::<B>(encoded_rows, columns)?;
-            let mut encoded = vec![B::zero(); encoded_rows * batch_columns];
-            for first in (0..columns).step_by(batch_columns) {
-                let width = batch_columns.min(columns - first);
-                let encoded = &mut encoded[..encoded_rows * width];
-                row_block(first, width, &mut encoded[..rows * width])?;
-                if crate::qafold_short::is_zero_slice(&encoded[..rows * width]) {
-                    for query in sampled.iter_mut() {
-                        query[first..first + width].fill(B::zero());
-                    }
-                    continue;
-                }
-                code.encode_base_rows(encoded, width)?;
-                for (query, &row) in sampled.iter_mut().zip(&indices) {
-                    query[first..first + width].copy_from_slice(&encoded[row * width..(row + 1) * width]);
-                }
-            }
-            cache
+        let active_columns = column.active_columns(columns);
+        let cached = match cache {
+            Some(cache) => cache.cached_queries(code, active_columns, &indices, &row_block)?,
+            None => None,
+        };
+        // A too-small cap falls back before any encoding or large allocation.
+        let queries = if let Some(queries) = cached {
+            queries
         } else {
+            let mut sampled = vec![vec![B::zero(); columns]; indices.len()];
             let (actual, cache) = if full_matrix {
                 self.commit_rows_full_and_sample(pp, row_block, &indices, &mut sampled)?
             } else {
-                self.commit_rows_and_sample(pp, row_block, &indices, &mut sampled)?
+                self.commit_rows_and_sample(pp, row_block, active_columns, &indices, &mut sampled)?
             };
             if actual != *commitment { return Err(Error::InvalidCommitment); }
-            cache
+            sampled.into_iter().zip(&indices).map(|(row, &index)| {
+                Ok(ShortQaBaseRowQuery { row, path: cache.tree.path(index)? })
+            }).collect::<Result<Vec<_>, Error>>()?
         };
-        let queries = sampled.into_iter().zip(&indices).map(|(row, &index)| {
-            Ok(ShortQaBaseRowQuery { row, path: cache.tree.path(index)? })
-        }).collect::<Result<Vec<_>, Error>>()?;
         #[cfg(feature = "profile-encoding")]
         eprintln!("STREAM_OPEN query_encode_and_authenticate_s={:.9}", started.elapsed().as_secs_f64());
         // Catch source replacement before producing a purported proof.
@@ -583,7 +691,6 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
                 return Err(Error::InvalidCommitment);
             }
         }
-        drop(cache);
         let sampled_values = queries
             .iter()
             .map(|query| mixed_inner_product::<B>(&query.row, &freivalds))

@@ -25,8 +25,29 @@ point. The column coordinates are the MSB-first powers
 The native opening at this combined point is checked against the **original
 global root**. It authenticates the column reduction through the native
 interleaved opening, rather than by committing to a separate folded matrix.
-All deferred QA generator claims still go through Decide. Field types, outer
-BVA/TBV/Packed EO, public metadata and padding checks are unchanged.
+The separate Decide path remains available. The private v10 model profile
+already uses two merged code switches. Both paths use the same signed input
+optimizations and keep their respective transcript formats.
+
+## Signed input and padding
+
+The prover stores signed i8 or i16 values up to the end of the BVA input.
+It uses the slice length to skip trailing padding, zero-fills the final partial
+element, and authenticates every row at the full public width. The specialized
+128-column BLAKE3 path processes multiple rows with AVX2 or AVX-512 when
+available. The generic path handles other layouts and unsupported CPUs.
+
+Projection, reconstruction and the top Freivalds fold process 1,024 rows at
+a time across the active columns. They accumulate signed products in i64
+lanes before reduction, avoiding a full column of temporary extension values.
+Packed EO generates the folded TBV weights on demand and compacts only the
+active witness. Even after it reaches one element, the prover still absorbs
+all remaining rounds required by the public capacity.
+
+No prefix length is added to the proof. Execution time and memory use can
+depend on the prefix and input data. This optimization assumes a local prover
+whose resource use is private. See the [native comparison](../../benchmarks/qafold/active_prefix/README.md)
+for the tested configurations and proof equality checks.
 
 ## Bounded storage
 
@@ -48,10 +69,34 @@ levels reuse the existing dense native implementation at their reduced size.
 online before opening; this extra work is included in prover time. Both produce
 identical commitments and proof bytes. No scratch codeword files are required.
 
+For an interleaved commitment, add `--native-tree-cache-mib N` to
+`--cache-mode cached` to retain only the highest complete levels that fit in
+N MiB of digests. Zero releases the tree. During opening the prover re-encodes
+active columns, gathers the rows in each requested subtree once, checks the
+subtree root against the retained level, and appends the upper path. It
+preserves the sampled row order and hashes the complete canonical row, including
+all padded columns. If a subtree spans more than 256 rows or the extra row
+gather would exceed 64 MiB, opening uses the streamed recomputation path.
+The budget controls digests retained **between** stages. Creating the original
+tree, encoding batches and constructing the proof still require workspace.
+
+The prepared v10 `run_outer.py` defaults to 1024 MiB of native digests.
+`--native-tree-cache-mib 0` selects the previous native recomputation policy.
+The existing `--tree-cache-mib` controls the outer FRI prover independently.
+At 128 columns, the v10 public capacities imply the following maximum row
+gathers before deduplicating subtrees. These are allocation bounds.
+
+| Model | Encoded rows | Top queries | Rows per retained node | Gather (MiB) |
+|---|---:|---:|---:|---:|
+| 8B 8-bit | 2^25 | 487 | 2 | 1.91 |
+| 8B 16-bit | 2^26 | 496 | 4 | 3.88 |
+| 70B 8-bit | 2^28 | 502 | 16 | 15.69 |
+| 70B 16-bit | 2^29 | 513 | 32 | 32.07 |
+
 `--cache-mode full-recompute` uses a complete row-major codeword workspace
 during each encoding. The row-axis Mobius transform and WHT process all columns
 together; a butterfly combines two row ranges without mixing columns. After
-encoding, contiguous complete rows are hashed with the same canonical BLAKE2s
+encoding, contiguous complete rows are hashed with the same canonical BLAKE3
 framing, then their hashes form the single Merkle tree. The codeword is released
 after row hashing, and the tree is released before commitment returns. Opening
 reconstructs both, copies only its selected rows, and releases the workspace

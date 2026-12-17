@@ -15,6 +15,10 @@ const MAGIC: &[u8; 8] = b"QAINTLV1";
 const MERGED_MAGIC: &[u8; 8] = b"QAMERGE1";
 const LANES: usize = BATCH_LANES;
 
+#[path = "packed_signed.rs"]
+mod signed;
+use signed::SignedRows;
+
 pub struct InterleavedPcs {
     inner: PackedPcs,
     columns: usize,
@@ -32,6 +36,16 @@ impl InterleavedData {
     }
     pub fn discard_tree(&mut self) {
         self.cache = None;
+    }
+
+    /// Bound the retained native Merkle digests without changing the wire.
+    /// A zero budget is equivalent to discarding the tree entirely.
+    pub fn retain_tree_bytes(&mut self, limit: usize) -> usize {
+        let kept = self.cache.as_mut().map_or(0, |cache| cache.retain_tree_bytes(limit));
+        if kept == 0 {
+            self.discard_tree();
+        }
+        kept
     }
 }
 pub struct InterleavedProof {
@@ -226,12 +240,85 @@ impl InterleavedPcs {
         transcript.bytes(&(self.columns as u64).to_le_bytes());
         Ok(transcript)
     }
+    /// Commit the stored signed prefix. Missing entries up to the public
+    /// capacity are zeros, including a possible partial final packed element.
+    pub fn commit_from_signed(&self, values: &[i8], full_recompute: bool) -> Result<InterleavedData, Error> {
+        let input = SignedRows::new(self, values)?;
+        let block = |first, width, output: &mut [F]| input.row_block(first, width, output);
+        let (root, cache) = if full_recompute {
+            self.inner.pc.commit_rows_full(&self.inner.pp, block)?
+        } else {
+            self.inner.pc.commit_rows_and_sample(
+                &self.inner.pp, block, values.len().div_ceil(self.rows() * LANES), &[], &mut [],
+            )?
+        };
+        Ok(InterleavedData {
+            root,
+            profile: self.parameter_digest(),
+            cache: (!full_recompute).then_some(cache),
+            full_recompute,
+        })
+    }
+
+    /// Same wire format as open_from_fn. Only prover-local scheduling and
+    /// arithmetic depend on the number of stored entries.
+    pub fn open_from_signed(
+        &self, data: InterleavedData, point: &[F], context: &[u8], values: &[i8],
+    ) -> Result<InterleavedProof, Error> {
+        let input = SignedRows::new(self, values)?;
+        self.open_with_products(
+            data, point, context, input,
+            |first, width, output| input.row_block(first, width, output),
+            |weights| input.project(weights).iter().map(conjugates).collect(),
+            |weights| input.fold(weights),
+        )
+    }
+
     pub fn open_from_fn<T: Fn(usize) -> B + Sync>(
         &self,
-        mut data: InterleavedData,
+        data: InterleavedData,
         point: &[F],
         context: &[u8],
         source: T,
+    ) -> Result<InterleavedProof, Error> {
+        let packed = |column: usize, row: usize| {
+            F::from_coefficients(std::array::from_fn(|lane| {
+                source((column * self.rows() + row) * LANES + lane)
+            }))
+        };
+        let column = |index, output: &mut [F]| self.boolean_column(index, output, &source);
+        let row_block = |first, width, output: &mut [F]| self.row_block(first, width, output, &source);
+        self.open_with_products(data, point, context, column, row_block,
+            |weights| (0..self.columns)
+                .map(|column| conjugates(&project_lanes_from_fn(weights, |row| packed(column, row))))
+                .collect(),
+            |fold_weights| {
+                let mut values = vec![F::zero(); self.rows()];
+                let fill = |(tile, output): (usize, &mut [F])| {
+                    let mut input = vec![F::zero(); output.len()];
+                    for (column, &weight) in fold_weights.iter().enumerate() {
+                        for (offset, value) in input.iter_mut().enumerate() {
+                            *value = packed(column, tile * CACHE_TILE + offset);
+                        }
+                        F::mul_add_scalar_slice(output, &input, weight);
+                    }
+                };
+                #[cfg(feature = "parallel")]
+                values.par_chunks_mut(CACHE_TILE).enumerate().for_each(fill);
+                #[cfg(not(feature = "parallel"))]
+                values.chunks_mut(CACHE_TILE).enumerate().for_each(fill);
+                values
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with_products(
+        &self, mut data: InterleavedData, point: &[F], context: &[u8],
+        column: impl crate::qafold_short_pc::TopProducts<F>,
+        row_block: impl Fn(usize, usize, &mut [F]) -> Result<(), Error> + Sync,
+        project: impl FnOnce(&[F]) -> Vec<[F; LANES]>,
+        reconstruct: impl FnOnce(&[F]) -> Vec<F>,
     ) -> Result<InterleavedProof, Error> {
         if point.len() != self.inner.log_n || data.profile != self.parameter_digest() {
             return Err(Error::InvalidCommitment);
@@ -246,14 +333,7 @@ impl InterleavedPcs {
         let low = equality_table(&point[point.len() - lane_log..]);
         let high = equality_table(&point[..split]);
         let mut weights = equality_table(outer);
-        let packed = |column: usize, row: usize| {
-            F::from_coefficients(std::array::from_fn(|lane| {
-                source((column * self.rows() + row) * LANES + lane)
-            }))
-        };
-        let evaluations_by_column = (0..self.columns)
-            .map(|column| conjugates(&project_lanes_from_fn(&weights, |row| packed(column, row))))
-            .collect::<Vec<_>>();
+        let evaluations_by_column = project(&weights);
         let evaluations: [F; LANES] = std::array::from_fn(|image| {
             (0..self.columns).fold(F::zero(), |sum, column| {
                 sum + high[column].frobenius((LANES - image) % LANES)
@@ -306,20 +386,7 @@ impl InterleavedPcs {
         apply_weight_images(&mut weights, &images);
         let projection_ms = start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
-        let mut values = vec![F::zero(); self.rows()];
-        let fill = |(tile, output): (usize, &mut [F])| {
-            let mut input = vec![F::zero(); output.len()];
-            for (column, &weight) in fold_weights.iter().enumerate() {
-                for (offset, value) in input.iter_mut().enumerate() {
-                    *value = packed(column, tile * CACHE_TILE + offset);
-                }
-                F::mul_add_scalar_slice(output, &input, weight);
-            }
-        };
-        #[cfg(feature = "parallel")]
-        values.par_chunks_mut(CACHE_TILE).enumerate().for_each(fill);
-        #[cfg(not(feature = "parallel"))]
-        values.chunks_mut(CACHE_TILE).enumerate().for_each(fill);
+        let mut values = reconstruct(&fold_weights);
         reconstruction_ms += start.elapsed().as_secs_f64() * 1000.0;
         let start = Instant::now();
         let mut rounds = Vec::with_capacity(outer.len());
@@ -348,10 +415,8 @@ impl InterleavedPcs {
         let sumcheck_ms = start.elapsed().as_secs_f64() * 1000.0;
         let native_point = native_point(challenge, split, &reduced_point);
         let start = Instant::now();
-        let column = |index, output: &mut [F]| self.boolean_column(index, output, &source);
-        let row_block = |first, width, output: &mut [F]| self.row_block(first, width, output, &source);
         let (opening, first_root, decide, native_opening_ms, decide_ms) = if self.merged {
-            let (actual, opening, root, merged) = self.inner.pc.open_boolean_rows_single_switch(
+            let (actual, opening, root, merged) = self.inner.pc.open_product_rows_single_switch(
                 &self.inner.pp, &self.inner.setup, &data.root, &native_point,
                 data.cache.take(), column, row_block, data.full_recompute,
             )?;
@@ -360,13 +425,10 @@ impl InterleavedPcs {
             // standalone Decide pass in this mode.
             (opening, Some(root), merged, start.elapsed().as_secs_f64() * 1000.0, 0.0)
         } else {
-            let (actual, opening, reduction) = if data.full_recompute {
-                self.inner.pc.open_boolean_rows_full_with_reduction(
-                    &self.inner.pp, &data.root, &native_point, column, row_block)?
-            } else {
-                self.inner.pc.open_boolean_rows_with_reduction(
-                    &self.inner.pp, &data.root, &native_point, data.cache.take(), column, row_block)?
-            };
+            let (actual, opening, reduction) = self.inner.pc.open_rows_impl(
+                &self.inner.pp, &data.root, &native_point, data.cache.take(),
+                column, row_block, true, data.full_recompute,
+            )?;
             if actual != final_value || !reduction.ok {
                 return Err(Error::InvalidCommitment);
             }

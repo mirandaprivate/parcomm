@@ -1,0 +1,9 @@
+{
+  "verifier": "single",
+  "sha256": "645b231d90d0f2f11b7b616b2a1677b9368301fe1c7a4c6206c20943ebd32b90",
+  "verified": true,
+  "rejected": [
+    "corruption",
+    "value_digest"
+  ]
+}

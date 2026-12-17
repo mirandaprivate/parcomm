@@ -5,39 +5,35 @@ extern crate binius_circuits as upstream;
 extern crate self as binius_circuits;
 extern crate self as parcomm_qafold_binary_wrap;
 
-// The historical helpers take references to the compression inputs and
-// use a public G primitive. Both interfaces changed in Binius64.
-mod blake2s {
+/// The upstream single-compression circuit packs intermediate round data
+/// above the low 32-bit digest. Keep those bits out of hash chains and M4.
+pub fn compress_cv(
+    builder: &binius_frontend::CircuitBuilder,
+    state: [binius_frontend::Wire; 8],
+    block: [binius_frontend::Wire; 16],
+    counter: binius_frontend::Wire,
+    len: binius_frontend::Wire,
+    flags: binius_frontend::Wire,
+) -> [binius_frontend::Wire; 8] {
+    let mask = builder.add_constant_64(u32::MAX.into());
+    upstream::blake3::blake3_compress(builder, state, block, counter, len, flags)
+        .map(|word| builder.band(word, mask))
+}
+
+// Route every compression through the same M4 port capture. One u32
+// counter covers up to 2^32 chunks. The circuit rejects larger messages.
+mod blake3 {
+    pub use crate::upstream::blake3::{IV, CHUNK_START, CHUNK_END, PARENT, ROOT};
     use binius_frontend::{CircuitBuilder, Wire};
-    pub fn blake2s_compress(
-        b: &CircuitBuilder,
-        state: &[Wire; 8],
-        block: &[Wire; 16],
-        lo: Wire,
-        hi: Wire,
-        last: Wire,
+
+    pub fn blake3_compress(
+        builder: &CircuitBuilder, state: [Wire; 8], block: [Wire; 16],
+        counter: Wire, len: Wire, flags: Wire,
     ) -> [Wire; 8] {
         if crate::dispatch::active() {
-            return crate::dispatch::compress(b, state, block, lo, hi, last);
+            return crate::dispatch::compress(builder, &state, &block, counter, len, flags);
         }
-        crate::upstream::blake2s::blake2s_compress(b, *state, *block, lo, hi, last)
-    }
-    pub fn g_function(
-        builder: &CircuitBuilder,
-        mut a: Wire,
-        mut b: Wire,
-        mut c: Wire,
-        mut d: Wire,
-        x: Wire,
-        y: Wire,
-    ) -> (Wire, Wire, Wire, Wire) {
-        for (word, r1, r2) in [(x, 16, 12), (y, 8, 7)] {
-            a = builder.iadd_32(builder.iadd_32(a, b), word);
-            d = builder.rotr32(builder.bxor(a, d), r1);
-            c = builder.iadd_32(c, d);
-            b = builder.rotr32(builder.bxor(b, c), r2);
-        }
-        (a, b, c, d)
+        crate::compress_cv(builder, state, block, counter, len, flags)
     }
 }
 
@@ -48,10 +44,9 @@ pub mod circuit;
 #[path = "../../binary_wrap/src/field.rs"]
 pub mod raw_field;
 #[rustfmt::skip]
-#[path = "../../binary_wrap/src/hash_batch.rs"]
-mod raw_hash_batch;
-pub mod field;
+#[path = "hash_batch.rs"]
 mod hash_batch;
+pub mod field;
 #[rustfmt::skip]
 #[path = "../../binary_wrap/src/hashes.rs"]
 pub mod hashes;
@@ -93,6 +88,7 @@ pub mod model_wire;
 pub mod sampler;
 
 pub mod dispatch;
+pub const PACKED_CONTROL_V8: bool = cfg!(feature = "packed-control-v8");
 pub mod hidden;
 pub mod hidden_layout;
 #[cfg(not(feature = "test-projections"))]

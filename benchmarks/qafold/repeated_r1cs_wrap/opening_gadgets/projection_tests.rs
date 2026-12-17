@@ -3,7 +3,7 @@
 use anyhow::Result;
 use binius_core::Word;
 use binius_frontend::CircuitBuilder;
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::{FullPrime65521Ext8, ShortBaseField, koalabear::KoalaBearExt4};
 use opening_gadgets::{
     collection_eo::Claim,
@@ -142,7 +142,7 @@ fn check<F: ShortBaseField>(
         })
     });
     let ((), schedule) = dispatch::collect_with_dots(|| {
-        let hash = hashes::Blake2s::new(&builder).finish(&mut builder);
+        let hash = hashes::Blake3::new(&builder).finish(&mut builder);
         for (computed, word) in hashes::quad_words(&builder, &hash).into_iter().zip(digest) {
             builder.assert_eq("fixture digest", computed, word);
         }
@@ -171,7 +171,7 @@ fn check<F: ShortBaseField>(
     schedule.check(&circuit)?;
     let system = circuit.constraint_system();
     let mut witness = circuit.new_witness_filler();
-    witness.pack_bytes_le(&digest, &Blake2s256::digest([]));
+    witness.pack_bytes_le(&digest, &ProtocolHash::digest([]));
     for (wires, shape) in shape_wires.iter().zip(sizes) {
         for (&wire, n) in wires.iter().zip(shape) {
             witness[wire] = Word(n as u64);

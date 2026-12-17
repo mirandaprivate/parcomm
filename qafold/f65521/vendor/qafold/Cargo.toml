@@ -12,8 +12,7 @@ profile-encoding = []
 
 [dependencies]
 rand = "0.8.5"
-blake2 = "0.10.6"
-blake2s_simd = { version = "=0.5.4", path = "../blake2s_simd" }
+blake3 = "1.8.9"
 digest = "0.10.7"
 rayon = { version = "1", optional = true }
 

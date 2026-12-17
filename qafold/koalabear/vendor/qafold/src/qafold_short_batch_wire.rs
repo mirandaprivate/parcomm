@@ -17,7 +17,7 @@ pub(super) fn compact<B: ShortBaseField>(wire: &[u8]) -> Result<Vec<u8>, Error> 
         let start = reader.cursor;
         let payload = reader.read_base_rows::<B>()?;
         let end = reader.cursor;
-        let digest: [u8; 32] = Blake2s256::digest(&wire[start..end]).into();
+        let digest: [u8; 32] = ProtocolHash::digest(&wire[start..end]).into();
         if let Some(&previous) = seen.get(&digest) {
             let (lo, hi) = ranges[previous];
             if wire[lo..hi] == wire[start..end] {

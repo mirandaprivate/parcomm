@@ -97,7 +97,7 @@ def run(scratch, version, exe, threads, action, *files, cache_bytes=0):
                 result[key] = (float if key.endswith("_s") else int)(hits[0])
             require(result["merkle_cache_limit_bytes"] == cache_bytes
                     and result["merkle_cached_bytes"] <= cache_bytes, "tree cache budget exceeded")
-        for key in ("blake2s_compressions", "extension_products", "modular_sums", "hash_batches",
+        for key in ("blake3_compressions", "extension_products", "modular_sums", "hash_batches",
                     "product_batches", "sum_batches", "control_shards", "physical_port_words",
                     "logical_port_words", "opening_queries_and_rows", "batch_logs"):
             result[key] = data[key]
@@ -195,7 +195,7 @@ def compare(args, field):
     base = variants["baseline"]["wrapper"]
     for key, variant in variants.items():
         actual = variant["wrapper"]
-        for counter in ("blake2s_compressions", "opening_queries_and_rows"):
+        for counter in ("blake3_compressions", "opening_queries_and_rows"):
             require(base[counter] == actual[counter], "changed native verification workload")
         if key == "folded":
             for counter in ("extension_products", "modular_sums"):
@@ -209,7 +209,7 @@ def compare(args, field):
         if version < 5:
             continue
         projected = variants[key]["wrapper"]
-        hashes = projected["blake2s_compressions"]
+        hashes = projected["blake3_compressions"]
         batch = 1 << (BATCH_LOGS[0] + int(version >= 6))
         require(projected["hash_batches"] == (hashes + batch - 1) // batch,
                 "inconsistent hash batches")

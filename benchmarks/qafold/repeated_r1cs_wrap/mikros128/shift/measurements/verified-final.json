@@ -1,0 +1,45 @@
+{
+  "binary": "b962bc15f3a29b2ad5aefa35bc199dadad947e00b8d6d674af44f1c2f9de97e1",
+  "proofs": [
+    {
+      "file": "results/f65521-ext8-implicit/proof.bin",
+      "sha256": "2430e2d13a74c253952866028b1738f8518f9841a3b91408c2bb5a4b26f14146",
+      "verified": true
+    },
+    {
+      "file": "results/f65521-ext8-shift/proof.bin",
+      "sha256": "6c75c333c83995d479b78e1f2976357e91464e3954011d484eb896dafee7e7d4",
+      "verified": true
+    },
+    {
+      "file": "results/koalabear-ext4-implicit/proof.bin",
+      "sha256": "23161ccfe03e4e98bcca848bd60e8770947c76d33d6da616007e6038d106cd04",
+      "verified": true
+    },
+    {
+      "file": "results/koalabear-ext4-shift/proof.bin",
+      "sha256": "be160b32b4b1b9dce99f637298b4bd2ccdd0010a1fda10bd480f451e07179141",
+      "verified": true
+    },
+    {
+      "file": "policies/f65521-ext8-prefix/proof.bin",
+      "sha256": "6a6c4b91f516af3241425bc42d5fa8b5d9e0e3afe02d3e6277d207b6a29400b7",
+      "verified": true
+    },
+    {
+      "file": "policies/f65521-ext8-stream/proof.bin",
+      "sha256": "671acf6b826283c62b9e739fb3b6c53d001423a8adba9b39e17af8a52ecd5e7f",
+      "verified": true
+    },
+    {
+      "file": "policies/koalabear-ext4-prefix/proof.bin",
+      "sha256": "eea001a1ea4e3925d46ad3394026f84ff5523be1e6e227fb5294acefb10bd292",
+      "verified": true
+    },
+    {
+      "file": "policies/koalabear-ext4-stream/proof.bin",
+      "sha256": "296920a53fe5661064d1186fedfcfd8968c3ef53f3ad28b4918b368e582a1800",
+      "verified": true
+    }
+  ]
+}

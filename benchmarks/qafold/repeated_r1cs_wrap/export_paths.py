@@ -10,6 +10,7 @@ fresh benchmark fixtures created after the original proofs were published.
 
 import argparse
 import hashlib
+from blake3 import blake3
 import itertools
 import json
 import os
@@ -46,7 +47,7 @@ def frame(label, data):
 
 
 def digest(data):
-    return hashlib.blake2s(data).digest()
+    return blake3(data).digest()
 
 
 def canonical(data):
@@ -183,7 +184,7 @@ def interleaved_prefix(reader, field, params, root, point, context, row_log):
     require(not reader.data, "unexpected trailing bytes in ParComm proof")
     require(packed.take(8) == b"QAINTLV1" and packed.take(16) == value,
             "incorrect interleaved proof tag or repeated claim")
-    state = hashlib.blake2s()
+    state = blake3()
 
     def append(data):
         state.update(sized(data))
@@ -224,7 +225,7 @@ def interleaved_prefix(reader, field, params, root, point, context, row_log):
 
 
 def selection_seed(field, params, root, point, value, responses, next_root):
-    state = hashlib.blake2s()
+    state = blake3()
 
     def absorb(label, data):
         state.update(frame(label, data))

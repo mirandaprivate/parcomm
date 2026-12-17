@@ -60,7 +60,6 @@ binius-recursion = { git = "https://github.com/binius-zk/binius64", rev = "48712
 binius-transcript = { git = "https://github.com/binius-zk/binius64", rev = "487127b4af96f5d0c0bf2c960fcd0c706ef13b11" }
 binius-verifier = { git = "https://github.com/binius-zk/binius64", rev = "487127b4af96f5d0c0bf2c960fcd0c706ef13b11" }
 anyhow = "1"
-blake2 = "0.10.6"
 hex = "0.4"
 rand = "0.10"
 sha2 = "0.11"

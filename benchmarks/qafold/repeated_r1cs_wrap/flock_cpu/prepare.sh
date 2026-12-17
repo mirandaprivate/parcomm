@@ -20,16 +20,13 @@ f=benchmarks/qafold/binary_wrap
 mkdir -p "$w" "$f"/{src,fixtures} qafold/koalabear/vendor binius .cargo
 git -C "$checkout" archive "$rev" Cargo.toml crates LICENSE-Apache-2.0.txt LICENSE-MIT.txt | tar -x -C binius
 patch --batch --fuzz=0 -p1 < "$src/binius.patch"
-cp -r "$p"/{Cargo.toml,Cargo.lock,src,tests,opening_gadgets} "$w/"
+cp -r "$p"/{Cargo.toml,Cargo.lock,requirements.txt,src,tests,opening_gadgets} "$w/"
 cp "$p"/{run_outer,run_collection_wrap,run_path_wrap,projection_workload,test_outer,export_paths}.py "$w/"
 cp -r "$p"/../binary_wrap/fixtures/{src,Cargo.toml} "$f/fixtures/"
 cp "$p"/../binary_wrap/src/{circuit,collection_eo,collection_transcript,field,hash_batch,hashes,interleaved,model_decide,model_opening,model_wire,pcs_algebra,sampler,transcript,model_pcs,model_collection}.rs "$f/src/"
-for name in blake2s_simd qafold; do
-    lib=qafold/koalabear/vendor/$name
-    mkdir -p "$lib"
-    cp -r "$p"/../../../"$lib"/{src,Cargo.toml} "$lib/"
-done
-cp -r "$p"/../../../qafold/koalabear/vendor/qafold/benches qafold/koalabear/vendor/qafold/
+lib=qafold/koalabear/vendor/qafold
+mkdir -p "$lib"
+cp -r "$p"/../../../"$lib"/{src,Cargo.toml,benches} "$lib/"
 cp "$src/outer_merkle.rs" "$w/src/"
 cp "$src/flock_cpu.rs" "$w/tests/"
 cp "$src/profile_v7.py" "$w/profile_variants.py"

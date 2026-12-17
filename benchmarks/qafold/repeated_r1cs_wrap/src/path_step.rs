@@ -1,14 +1,11 @@
 //! One fixed QAFold top-row authentication step. The caller authenticates
 //! the sequence of modes, directions, offsets and state transitions.
 
-use binius_circuits::blake2s::{blake2s_compress_2x_seq, ref_compress};
+use binius_circuits::blake3::{blake3_compress_2x_seq, ref_compress};
 use binius_frontend::{Circuit, CircuitBuilder, Wire};
 
-pub const INITIAL: [u32; 8] = {
-    let mut state = crate::blake2s::IV;
-    state[0] ^= 0x0101_0020;
-    state
-};
+pub const INITIAL: [u32; 8] = crate::blake3::IV;
+use binius_circuits::blake3::{CHUNK_START, CHUNK_END, PARENT, ROOT};
 
 const LEAF_LEN: usize = 75 + 128 * 16;
 const LAST_STEP: usize = (LEAF_LEN - 1) / 128;
@@ -64,7 +61,7 @@ impl Step {
             .map(|_| builder.add_inout())
             .chain((0..32).map(|_| builder.add_witness()))
             .collect();
-        let input: [Wire; 8] = wires[..8].try_into().unwrap();
+        let packed: [Wire; 8] = wires[..8].try_into().unwrap();
         let output: [Wire; 8] = wires[8..16].try_into().unwrap();
         let (mode, direction, step) = (wires[16], wires[17], wires[18]);
         let data: [Wire; 32] = wires[19..].try_into().unwrap();
@@ -72,7 +69,11 @@ impl Step {
         let c = |value: u64| builder.add_constant_64(value);
         let zero = c(0);
         let low = c(u32::MAX.into());
-        for word in input.into_iter().chain(data) {
+        // The high halves carry the completed left subtree over steps
+        // 8..16. The projection links all 64 bits of every state word.
+        let input = packed.map(|word| builder.band(word, low));
+        let saved = packed.map(|word| builder.shr(word, 32));
+        for word in data {
             builder.assert_zero("canonical u32", builder.shr(word, 32));
         }
         builder.assert_true("known path step", builder.icmp_ult(mode, c(5)));
@@ -103,6 +104,10 @@ impl Step {
                 "leaf IV",
                 builder.band(first, builder.bxor(input[i], iv[i])),
             );
+        }
+        let carrying = builder.band(leaf, mask(builder.icmp_ule(c(8), step)));
+        for word in saved {
+            builder.assert_zero("no pending subtree", builder.band(builder.bnot(carrying), word));
         }
         // The 75-byte header and 75-byte final fragment both stop three
         // bytes into a word. The fourth byte is payload only in step zero.
@@ -171,37 +176,29 @@ impl Step {
                 select(binding, binding_word, path_word)
             })
         });
-        let offset = builder.shl(builder.band(leaf, step), 7);
-        let counter0 = select(
-            bind_salt,
-            c(COMMITMENT_LEN as u64),
-            builder.bxor(offset, c(64)),
+        let at = |n| builder.band(leaf, mask(builder.icmp_eq(step, c(n))));
+        let start_chunk = builder.band(leaf, mask(builder.icmp_eq(builder.band(step, c(7)), zero)));
+        let chunk_end = builder.bor(at(7), at(15));
+        let start = builder.bor(restart, start_chunk);
+        let flags0 = select(bind_salt, c((CHUNK_END | ROOT).into()), builder.band(start, c(CHUNK_START.into())));
+        let flags1 = select(parent, c((CHUNK_END | ROOT).into()),
+            builder.band(builder.bor(chunk_end, last), c(CHUNK_END.into())));
+        let computed = blake3_compress_2x_seq(
+            &builder, state, blocks, builder.shr(builder.band(leaf, step), 3),
+            [select(bind_salt, c((COMMITMENT_LEN - 128) as u64), c(64)),
+             select(parent, c((PARENT_LEN - 64) as u64), select(last, c((TAIL - 64) as u64), c(64)))],
+            [flags0, flags1],
         );
-        let counter1 = select(
-            parent,
-            c(PARENT_LEN as u64),
-            select(last, c(LEAF_LEN as u64), builder.iadd_32(offset, c(128))),
-        );
-        let final_flag = builder.band(builder.bor(parent, last), low);
-        // The upper lane computes the first block. The lower lane uses
-        // its constrained output as the chaining state for the second.
-        let computed = blake2s_compress_2x_seq(
-            &builder,
-            state,
-            blocks,
-            [counter0, counter1],
-            [zero; 2],
-            [builder.band(bind_salt, low), final_flag],
-        );
+        let cv = computed.map(|value| builder.band(value, low));
+        let joined = opening_gadgets::compress_cv(&builder, iv,
+            std::array::from_fn(|i| if i < 8 { saved[i] } else { cv[i-8] }),
+            zero, c(64), select(last, c((PARENT | ROOT).into()), c(PARENT.into())));
         for i in 0..8 {
-            // Salt finalizes in a single block, so discard the second lane.
-            let digest = select(
-                bind_salt,
-                builder.shr(computed[i], 32),
-                builder.band(computed[i], low),
-            );
-            let value = select(noop, input[i], digest);
-            builder.assert_eq("path output", value, output[i]);
+            let next_saved = select(at(7), cv[i], select(at(15), joined[i], saved[i]));
+            let current = select(chunk_end, iv[i], cv[i]);
+            let combined = builder.bxor(current, builder.shl(next_saved, 32));
+            let digest = select(last, joined[i], select(bind_salt, builder.shr(computed[i], 32), combined));
+            builder.assert_eq("path output", select(noop, input[i], digest), output[i]);
         }
         Self {
             circuit: builder.build(),
@@ -210,7 +207,9 @@ impl Step {
     }
 }
 
-pub fn native_step(input: [u32; 8], mode: u64, dir: u64, step: u64, data: [u32; 32]) -> [u32; 8] {
+pub fn native_step(packed: [u64; 8], mode: u64, dir: u64, step: u64, data: [u32; 32]) -> [u64; 8] {
+    let input = packed.map(|x| x as u32);
+    let saved = packed.map(|x| (x >> 32) as u32);
     let (state, message, offset, length) = match mode {
         0 => {
             assert!(step <= LAST_STEP as u64);
@@ -236,7 +235,7 @@ pub fn native_step(input: [u32; 8], mode: u64, dir: u64, step: u64, data: [u32; 
             });
             (INITIAL, words, 0, PARENT_LEN)
         }
-        2 => return input,
+        2 => return packed,
         3 => {
             let mut frame = commitment_frame();
             for (chunk, word) in frame[ROOT_START..ROOT_START + 32]
@@ -262,33 +261,37 @@ pub fn native_step(input: [u32; 8], mode: u64, dir: u64, step: u64, data: [u32; 
             let words = std::array::from_fn(|i| {
                 u32::from_le_bytes(block[i * 4..][..4].try_into().unwrap())
             });
-            return ref_compress(input, words, COMMITMENT_LEN as u32, 0, u32::MAX);
+            return ref_compress(&input, &words, 0, (COMMITMENT_LEN - 128) as u32, CHUNK_END | ROOT).map(u64::from);
         }
         _ => panic!("invalid path mode"),
     };
-    let first = ref_compress(
-        state,
-        message[..16].try_into().unwrap(),
-        (offset + 64) as u32,
-        0,
-        0,
-    );
+    let chunk = (offset / 1024) as u64;
+    let start = if offset % 1024 == 0 { CHUNK_START } else { 0 };
+    let first = ref_compress(&state, message[..16].try_into().unwrap(), chunk, 64, start);
     let end = (offset + 128).min(length);
-    let flag = if end == length { u32::MAX } else { 0 };
-    ref_compress(
-        first,
-        message[16..].try_into().unwrap(),
-        end as u32,
-        0,
-        flag,
-    )
+    let flags = match mode {
+        0 if end == length || end % 1024 == 0 => CHUNK_END,
+        1 => CHUNK_END | ROOT,
+        _ => 0,
+    };
+    let cv = ref_compress(&first, message[16..].try_into().unwrap(), chunk,
+        (end - offset - 64) as u32, flags);
+    let joined = |flags| ref_compress(&INITIAL,
+        &std::array::from_fn(|i| if i < 8 { saved[i] } else { cv[i - 8] }), 0, 64, flags);
+    let (next, pending) = match (mode, step) {
+        (0, 7) => (INITIAL, cv),
+        (0, 15) => (INITIAL, joined(PARENT)),
+        (0, 16) => (joined(PARENT | ROOT), [0; 8]),
+        _ => (cv, saved),
+    };
+    std::array::from_fn(|i| (u64::from(pending[i]) << 32) | u64::from(next[i]))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use binius_core::Word;
-    use blake2::{Blake2s256, Digest};
+    use mikros_qafold::{ProtocolHash, Digest};
 
     fn words<const N: usize>(bytes: &[u8]) -> [u32; N] {
         assert_eq!(bytes.len(), N * 4);
@@ -301,7 +304,7 @@ mod tests {
         let system = template.circuit.constraint_system();
         assert_eq!(system.n_imul_constraints(), 0);
         assert_eq!(system.n_bmul_constraints(), 0);
-        let accepts = |input: [u32; 8], mode, dir, step, data: [u32; 32], out: [u32; 8]| {
+        let accepts = |input: [u64; 8], mode, dir, step, data: [u32; 32], out: [u64; 8]| {
             let mut witness = template.circuit.new_witness_filler();
             let values = input
                 .into_iter()
@@ -317,9 +320,9 @@ mod tests {
         };
         let mut payload = leaf_prefix().to_vec();
         payload.extend((0..2048).map(|i| (i * 51 + i / 31) as u8));
-        let expected = Blake2s256::digest(&payload);
+        let expected = ProtocolHash::digest(&payload);
         payload.resize(128 * 17, 0);
-        let mut state = INITIAL;
+        let mut state = INITIAL.map(u64::from);
         for (idx, bytes) in payload.chunks_exact(128).enumerate() {
             let mut data = words(bytes);
             let next = native_step(state, 0, 0, idx as u64, data);
@@ -333,11 +336,11 @@ mod tests {
             }
             state = next;
         }
-        assert_eq!(state, words(&expected));
+        assert_eq!(state, words::<8>(&expected).map(u64::from));
         let mut data = [0u32; 32];
         data[..8].copy_from_slice(&words::<8>(&[0xa7; 32]));
         for dir in 0..2 {
-            let mut hash = Blake2s256::new();
+            let mut hash = ProtocolHash::new();
             hash.update(parent_prefix());
             if dir == 0 {
                 hash.update(expected);
@@ -347,7 +350,7 @@ mod tests {
                 hash.update(expected);
             }
             let next = native_step(state, 1, dir, 0, data);
-            assert_eq!(next, words(&hash.finalize()));
+            assert_eq!(next, words::<8>(&hash.finalize()).map(u64::from));
             assert!(accepts(state, 1, dir, 0, data, next));
             assert!(!accepts(state, 1, dir ^ 1, 0, data, next));
         }
@@ -365,7 +368,7 @@ mod tests {
         frame(&mut commitment, b"root", &expected);
         frame(&mut commitment, b"salt", &salt);
         assert_eq!(commitment.len(), 162);
-        let expected_binding = words(&Blake2s256::digest(commitment));
+        let expected_binding = words::<8>(&ProtocolHash::digest(commitment)).map(u64::from);
         let first = native_step(state, 3, 0, 0, [0; 32]);
         assert!(accepts(state, 3, 0, 0, [0; 32], first));
         assert!(!accepts(state, 3, 0, 0, data, first));

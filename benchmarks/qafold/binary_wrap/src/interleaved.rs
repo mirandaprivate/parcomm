@@ -7,7 +7,7 @@ use anyhow::{Result, anyhow, ensure};
 use binius_frontend::{CircuitBuilder, Wire};
 
 use crate::field::{F65521, KOALA_BEAR, PrimeField};
-use crate::hashes::{Blake2s, Digest, word_bytes};
+use crate::hashes::{Blake3, Digest, word_bytes};
 use crate::pcs_algebra::{Extension, inverse_advice};
 
 pub struct InterleavedPrefix {
@@ -125,7 +125,7 @@ pub fn verify(
     let projected = arithmetic.projected_claim(&prefix.evaluations, &point[rows_end..]);
     arithmetic.assert_equal("packed lane projection", &projected, claimed_value);
 
-    let mut transcript = Blake2s::new(builder);
+    let mut transcript = Blake3::new(builder);
     append_const(&mut transcript, builder, field.domain);
     append_const(&mut transcript, builder, parameter_digest);
     append_const(
@@ -210,18 +210,18 @@ pub fn verify(
     })
 }
 
-fn append_bytes(transcript: &mut Blake2s, builder: &mut CircuitBuilder, bytes: &[Wire]) {
+fn append_bytes(transcript: &mut Blake3, builder: &mut CircuitBuilder, bytes: &[Wire]) {
     transcript.append_const(builder, &(bytes.len() as u64).to_le_bytes());
     transcript.absorb(builder, bytes);
 }
 
-fn append_const(transcript: &mut Blake2s, builder: &mut CircuitBuilder, bytes: &[u8]) {
+fn append_const(transcript: &mut Blake3, builder: &mut CircuitBuilder, bytes: &[u8]) {
     transcript.append_const(builder, &(bytes.len() as u64).to_le_bytes());
     transcript.append_const(builder, bytes);
 }
 
 fn append_field(
-    transcript: &mut Blake2s,
+    transcript: &mut Blake3,
     builder: &mut CircuitBuilder,
     field: PackedField,
     value: &[Wire],
@@ -233,7 +233,7 @@ fn append_field(
 /// The packed transcript resets its counter for each new challenge and
 /// absorbs the complete accepted digest, including its second half.
 fn challenge(
-    transcript: &mut Blake2s,
+    transcript: &mut Blake3,
     builder: &mut CircuitBuilder,
     field: PackedField,
 ) -> Extension {

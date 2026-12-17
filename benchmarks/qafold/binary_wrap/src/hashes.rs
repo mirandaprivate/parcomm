@@ -1,6 +1,6 @@
-//! Byte-exact BLAKE2s for raw QAFold openings inside Binius64.
+//! Byte-exact BLAKE3 for raw QAFold openings inside Binius64.
 
-use binius_circuits::blake2s::blake2s_compress;
+use binius_circuits::blake3::{blake3_compress, IV, CHUNK_START, CHUNK_END, PARENT, ROOT};
 use binius_frontend::{CircuitBuilder, Wire};
 
 use crate::hash_batch;
@@ -14,16 +14,6 @@ const TERMINAL_DOMAIN: &[u8] = b"qafold-short/terminal-vector/v1";
 pub const COMMITMENT_DOMAIN: &[u8] = b"parcomm/qafold/binary-wrap/hiding/v1";
 
 const BLOCK_BYTES: usize = 64;
-const IV: [u64; 8] = [
-    0x6a09_e667 ^ 0x0101_0020,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
 
 /// Serialize the low bytes of each word in little-endian order.
 pub fn word_bytes(builder: &CircuitBuilder, words: &[Wire], count: usize) -> Vec<Wire> {
@@ -56,8 +46,8 @@ fn digest_bytes(builder: &CircuitBuilder, digest: &Digest) -> Vec<Wire> {
     word_bytes(builder, digest, 4)
 }
 
-fn row_prefix(builder: &mut CircuitBuilder, domain: &[u8], columns: usize) -> Blake2s {
-    let mut hash = Blake2s::new(builder);
+fn row_prefix(builder: &mut CircuitBuilder, domain: &[u8], columns: usize) -> Blake3 {
+    let mut hash = Blake3::new(builder);
     hash.frame_const(builder, b"domain", domain);
     hash.frame_const(builder, b"width", &(columns as u64).to_le_bytes());
     hash
@@ -65,7 +55,7 @@ fn row_prefix(builder: &mut CircuitBuilder, domain: &[u8], columns: usize) -> Bl
 
 pub(crate) fn hash_parent(
     builder: &mut CircuitBuilder,
-    prefix: &Blake2s,
+    prefix: &Blake3,
     left: &Digest,
     right: &Digest,
 ) -> Digest {
@@ -113,7 +103,7 @@ pub fn authenticate_leaf(
     root: &Digest,
 ) {
     assert!(siblings.len() < 64);
-    let mut prefix = Blake2s::new(builder);
+    let mut prefix = Blake3::new(builder);
     prefix.frame_const(builder, b"domain", PARENT_DOMAIN);
     let upper = builder.add_constant_64(1 << siblings.len());
     builder.assert_true("sampled row index in range", builder.icmp_ult(index, upper));
@@ -138,25 +128,37 @@ pub fn authenticate_leaf(
     }
 }
 
-/// A cloneable streaming circuit prefix. The final block is kept pending
-/// even when it is full, so its last flag always matches RFC 7693.
+/// Keep the last block pending, including at exact chunk boundaries.
+/// Stack entries are complete left subtrees, never root digests.
 #[derive(Clone)]
-pub struct Blake2s {
+pub struct Blake3 {
     state: Digest,
     buffer: Vec<Wire>,
-    processed: u64,
+    chunks: u32,
+    blocks: u32,
+    stack: Vec<Digest>,
 }
 
-impl Blake2s {
+fn initial(builder: &CircuitBuilder) -> Digest {
+    IV.map(|word| builder.add_constant_64(word.into()))
+}
+
+fn parent(builder: &CircuitBuilder, left: Digest, right: Digest, root: bool) -> Digest {
+    let mut block = [left[0]; 16];
+    block[..8].copy_from_slice(&left);
+    block[8..].copy_from_slice(&right);
+    blake3_compress(builder, initial(builder), block, builder.add_constant_64(0),
+        builder.add_constant_64(64),
+        builder.add_constant_64((PARENT | if root { ROOT } else { 0 }).into()))
+}
+
+impl Blake3 {
     pub fn new(builder: &CircuitBuilder) -> Self {
-        Self {
-            state: IV.map(|word| builder.add_constant_64(word)),
-            buffer: Vec::with_capacity(BLOCK_BYTES),
-            processed: 0,
-        }
+        Self { state: initial(builder), buffer: Vec::with_capacity(64),
+            chunks: 0, blocks: 0, stack: Vec::new() }
     }
 
-    /// Append bytes whose wires are already constrained to the range 0..=255.
+    /// The caller constrains each byte to 0..=255.
     pub fn absorb(&mut self, builder: &mut CircuitBuilder, mut bytes: &[Wire]) {
         while !bytes.is_empty() {
             if self.buffer.len() == BLOCK_BYTES {
@@ -194,42 +196,45 @@ impl Blake2s {
 
     pub fn finish(mut self, builder: &mut CircuitBuilder) -> Digest {
         self.compress(builder, true);
+        while let Some(left) = self.stack.pop() {
+            self.state = parent(builder, left, self.state, self.stack.is_empty());
+        }
         self.state
     }
 
-    /// Hash two fixed-width suffixes using one packed compression per block.
-    /// The common prefix has already processed all complete non-final blocks.
     pub(crate) fn hash_suffix_pair(
-        &self,
-        builder: &mut CircuitBuilder,
-        suffixes: [&[Wire]; 2],
+        &self, builder: &mut CircuitBuilder, suffixes: [&[Wire]; 2],
     ) -> [Digest; 2] {
-        hash_batch::blake2s_pair_suffix(
-            builder,
-            &self.state,
-            self.processed,
-            &self.buffer,
-            suffixes,
-        )
+        suffixes.map(|suffix| {
+            let mut hash = self.clone();
+            hash.absorb(builder, suffix);
+            hash.finish(builder)
+        })
     }
 
-    fn compress(&mut self, builder: &mut CircuitBuilder, final_block: bool) {
-        self.processed = self
-            .processed
-            .checked_add(self.buffer.len() as u64)
-            .expect("BLAKE2s byte counter overflow");
-        let t_lo = builder.add_constant_64(self.processed & 0xffff_ffff);
-        let t_hi = builder.add_constant_64(self.processed >> 32);
-        let last = builder.add_constant_64(if final_block { 0xffff_ffff } else { 0 });
-        let zero = builder.add_constant_64(0);
-        self.buffer.resize(BLOCK_BYTES, zero);
-        let block = block_words(builder, &self.buffer);
-        self.state = blake2s_compress(builder, &self.state, &block, t_lo, t_hi, last);
+    fn compress(&mut self, builder: &CircuitBuilder, last: bool) {
+        let mut flags = if self.blocks == 0 { CHUNK_START } else { 0 };
+        if self.blocks == 15 || last { flags |= CHUNK_END; }
+        if last && self.chunks == 0 { flags |= ROOT; }
+        let len = builder.add_constant_64(self.buffer.len() as u64);
+        self.buffer.resize(BLOCK_BYTES, builder.add_constant_64(0));
+        self.state = blake3_compress(builder, self.state, block_words(builder, &self.buffer),
+            builder.add_constant_64(self.chunks.into()), len, builder.add_constant_64(flags.into()));
         self.buffer.clear();
+        self.blocks += 1;
+        if !last && self.blocks == 16 {
+            self.chunks = self.chunks.checked_add(1).expect("BLAKE3 circuit counter overflow");
+            for _ in 0..self.chunks.trailing_zeros() {
+                self.state = parent(builder, self.stack.pop().unwrap(), self.state, false);
+            }
+            self.stack.push(self.state);
+            self.state = initial(builder);
+            self.blocks = 0;
+        }
     }
 }
 
-fn block_words(builder: &CircuitBuilder, bytes: &[Wire]) -> [Wire; 16] {
+pub(crate) fn block_words(builder: &CircuitBuilder, bytes: &[Wire]) -> [Wire; 16] {
     std::array::from_fn(|index| {
         let bytes = &bytes[4 * index..4 * index + 4];
         builder.bxor_multi(&[
@@ -367,7 +372,7 @@ fn packed_leaves(
 /// Build the native QAFold Merkle tree from an ordered set of leaf digests.
 pub fn merkle_tree(builder: &mut CircuitBuilder, mut level: Vec<Digest>) -> Digest {
     assert!(level.len().is_power_of_two());
-    let mut parent_prefix = Blake2s::new(builder);
+    let mut parent_prefix = Blake3::new(builder);
     parent_prefix.frame_const(builder, b"domain", PARENT_DOMAIN);
     while level.len() > 2 {
         level = level
@@ -392,7 +397,7 @@ pub fn terminal_vector(
     values: &[Vec<Wire>],
     base_bytes: usize,
 ) -> Digest {
-    let mut hash = Blake2s::new(builder);
+    let mut hash = Blake3::new(builder);
     hash.frame_const(builder, b"domain", TERMINAL_DOMAIN);
     hash.frame_const(builder, b"length", &(values.len() as u64).to_le_bytes());
     for coefficients in values {
@@ -405,7 +410,7 @@ pub fn terminal_vector(
 /// Randomized public commitment hiding the inner root. Use independent
 /// uniform secret salt words. The verification circuit fixes its parameters.
 pub fn hiding_commitment(builder: &mut CircuitBuilder, root: &Digest, salt: &[Wire; 4]) -> Digest {
-    let mut hash = Blake2s::new(builder);
+    let mut hash = Blake3::new(builder);
     hash.frame_const(builder, b"domain", COMMITMENT_DOMAIN);
     let root_bytes = digest_bytes(builder, root);
     hash.frame(builder, b"root", &root_bytes);
@@ -418,9 +423,9 @@ pub fn hiding_commitment(builder: &mut CircuitBuilder, root: &Digest, salt: &[Wi
 mod tests {
     use super::*;
     use binius_core::{verify::verify_constraints, word::Word};
-    use blake2::{Blake2s256, Digest as _};
+    use mikros_qafold::{ProtocolHash, Digest as _};
 
-    fn frame(hash: &mut Blake2s256, tag: &[u8], bytes: &[u8]) {
+    fn frame(hash: &mut ProtocolHash, tag: &[u8], bytes: &[u8]) {
         hash.update((tag.len() as u64).to_le_bytes());
         hash.update(tag);
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -434,7 +439,7 @@ mod tests {
             let limbs: Vec<_> = (0..columns * degree).map(|i| (23 * i + 7) as u64).collect();
             let siblings = [[0x73; 32], [0x36; 32], [0xbb; 32]];
             let row_index = 5;
-            let mut leaf = Blake2s256::new();
+            let mut leaf = ProtocolHash::new();
             let domain = if extension {
                 EXTENSION_ROW_DOMAIN
             } else {
@@ -447,7 +452,7 @@ mod tests {
             }
             let mut reference = leaf.finalize();
             for (layer, sibling) in siblings.iter().enumerate() {
-                let mut parent = Blake2s256::new();
+                let mut parent = ProtocolHash::new();
                 frame(&mut parent, b"domain", PARENT_DOMAIN);
                 if (row_index >> layer) & 1 == 0 {
                     parent.update(reference);
@@ -514,21 +519,21 @@ mod tests {
 
     #[test]
     fn fixed_and_partial_final_blocks_match_native_hashes() {
-        for count in [0usize, 1, 63, 64, 65, 128, 129] {
+        for count in [0usize, 1, 63, 64, 65, 128, 129, 1023, 1024, 1025, 2048, 2123, 4097] {
             let data: Vec<_> = (0..count).map(|index| (index * 19 + 7) as u8).collect();
-            let expected = Blake2s256::digest(&data);
+            let expected = ProtocolHash::digest(&data);
             let mut builder = CircuitBuilder::new();
             // Make each byte depend on a true witness input so the compression
             // constraints, including carries, are exercised.
             let message: Vec<_> = data.iter().map(|_| builder.add_witness()).collect();
-            let mut hash = Blake2s::new(&builder);
+            let mut hash = Blake3::new(&builder);
             for chunk in message.chunks(19) {
                 hash.absorb(&mut builder, chunk);
             }
             let actual = hash.finish(&mut builder);
             for (&word, bytes) in actual.iter().zip(expected.chunks_exact(4)) {
                 builder.assert_eq(
-                    "BLAKE2s digest",
+                    "BLAKE3 digest",
                     word,
                     builder.add_constant_64(u32::from_le_bytes(bytes.try_into().unwrap()).into()),
                 );

@@ -9,10 +9,17 @@ use crate::{
 };
 use binius_frontend::{CircuitBuilder, Wire};
 
+#[cfg(feature = "packed-control-v8")]
+type Control = [Wire; 2];
+#[cfg(not(feature = "packed-control-v8"))]
+type Control = Extension;
+
 struct Tensor<'a> {
     builder: &'a CircuitBuilder,
     f: PrimeField<'a>,
     ext: PcsAlgebra<'a>,
+    #[cfg(feature = "packed-control-v8")]
+    degree: usize,
 }
 
 impl Tensor<'_> {
@@ -42,7 +49,7 @@ impl Tensor<'_> {
     /// Select the row coordinates after a secret power-of-two column width.
     /// A missing column returns zero. Coordinates outside the logical
     /// capacity can only be read on inactive factors.
-    fn shifted(&self, point: &[Extension], width: Wire, len: usize) -> Vec<Extension> {
+    fn shifted_scalar(&self, point: &[Extension], width: Wire, len: usize) -> Vec<Extension> {
         let zero = self.ext.zero();
         (0..len)
             .map(|i| {
@@ -135,7 +142,16 @@ fn terminal_impl<const SHARE: bool>(
         builder,
         f: PrimeField::new(builder, field.modulus),
         ext: PcsAlgebra::new(builder, field.modulus, field.degree, field.nonresidue),
+        #[cfg(feature = "packed-control-v8")]
+        degree: field.degree,
     };
+    #[cfg(feature = "packed-control-v8")]
+    if SHARE {
+        assert!(matches!(
+            (field.modulus, field.degree),
+            (crate::field::F65521, 8) | (crate::field::KOALA_BEAR, 4)
+        ));
+    }
     let f = &tensor.f;
     let ext = &tensor.ext;
     let one = ext.one();
@@ -166,7 +182,13 @@ fn terminal_impl<const SHARE: bool>(
     }
     assert_eq!(weights.len(), claims.len());
     assert_eq!(buckets.len(), 16 * claims.len());
-    let windows = SHARE.then(|| (tensor.windows(&fold), tensor.windows(&z)));
+    let windows = SHARE.then(|| {
+        #[cfg(feature = "packed-control-v8")]
+        let points = [tensor.pack_point(&fold), tensor.pack_point(&z)];
+        #[cfg(not(feature = "packed-control-v8"))]
+        let points = [&fold, &z];
+        (tensor.windows(&fold), tensor.windows(&z), points)
+    });
     let mut claim = ext.zero();
     let mut total = ext.zero();
     for ((item, weight), tiles) in claims.iter().zip(&weights).zip(buckets.chunks_exact(16)) {
@@ -186,7 +208,7 @@ fn terminal_impl<const SHARE: bool>(
             .chain(std::iter::repeat_with(|| ext.zero()))
             .take(dim)
             .collect();
-        if let Some((fold_windows, pad_windows)) = &windows {
+        if let Some((fold_windows, pad_windows, points)) = &windows {
             // Tiles are still in matrix, row, column order. Only their
             // global offsets refer to the sorted BVA. All four rows share
             // their starts across the four possible column widths.
@@ -197,8 +219,8 @@ fn terminal_impl<const SHARE: bool>(
             let col_eval = tensor.projections(&item.col, &col_fold, cols, &col_starts);
             let col_valid = tensor.valid_lengths(&col_z, cols, tiles[3].physical_cols);
             for j in 0..4 {
-                let row_fold = tensor.shifted(&fold, cols[j], dim);
-                let row_z = tensor.shifted(&z, cols[j], dim);
+                let row_fold = tensor.shifted(&points[0], cols[j], dim);
+                let row_z = tensor.shifted(&points[1], cols[j], dim);
                 let weighted_col = ext.mul(weight, &col_eval[j]);
                 let row_eval = tensor.projections(&item.row, &row_fold, rows, &row_starts);
                 let row_valid = tensor.valid_lengths(&row_z, rows, tiles[12].physical_rows);
@@ -216,8 +238,8 @@ fn terminal_impl<const SHARE: bool>(
         }
         for j in 0..4 {
             let col = &tiles[j];
-            let row_fold = tensor.shifted(&fold, col.cols, dim);
-            let row_z = tensor.shifted(&z, col.cols, dim);
+            let row_fold = tensor.shifted_scalar(&fold, col.cols, dim);
+            let row_z = tensor.shifted_scalar(&z, col.cols, dim);
             let col_eval = tensor.axis(&item.col, &col_fold, col.col_offset, col.cols);
             let weighted_col = ext.mul(weight, &col_eval);
             let col_valid = tensor.prefix(&col_z, col.physical_cols);
@@ -253,6 +275,11 @@ fn terminal_impl<const SHARE: bool>(
 // table indices and loop bounds used by the host are public constants.
 const WINDOW: usize = 4;
 impl Tensor<'_> {
+    #[cfg(not(feature = "packed-control-v8"))]
+    fn shifted(&self, point: &[Control], width: Wire, len: usize) -> Vec<Extension> {
+        self.shifted_scalar(point, width, len)
+    }
+
     /// Width is either zero (absent) or 2^k. In the latter case return
     /// values[k], with zero for coordinates beyond the capacity.
     fn by_width(&self, values: &[Extension], width: Wire) -> Extension {
@@ -278,6 +305,14 @@ impl Tensor<'_> {
         let one = self.ext.one();
         let mut out = vec![one.clone()];
         for x in values {
+            // In the polynomial basis only the constant coefficient changes.
+            #[cfg(feature = "packed-control-v8")]
+            let factor = {
+                let mut factor = x.clone();
+                factor[0] = self.f.add(one[0], x[0]);
+                factor
+            };
+            #[cfg(not(feature = "packed-control-v8"))]
             let factor = self.f.ext_add(&one, x);
             out.push(if out.len() == 1 {
                 factor
@@ -340,7 +375,7 @@ impl Tensor<'_> {
 
     /// Share low-bit-first tensor factors across every secret bucket
     /// offset. The final window may have fewer than WINDOW coordinates.
-    fn windows(&self, point: &[Extension]) -> Vec<Vec<Extension>> {
+    fn windows(&self, point: &[Extension]) -> Vec<Vec<Control>> {
         point
             .chunks(WINDOW)
             .map(|chunk| {
@@ -352,12 +387,14 @@ impl Tensor<'_> {
                         factors.push(self.ext.mul(&factors[i], x));
                     }
                 }
+                #[cfg(feature = "packed-control-v8")]
+                let factors = self.pack_point(&factors);
                 factors
             })
             .collect()
     }
 
-    fn window_monomial(&self, offset: Wire, tables: &[Vec<Extension>]) -> Extension {
+    fn window_monomial(&self, offset: Wire, tables: &[Vec<Control>]) -> Extension {
         tables
             .iter()
             .enumerate()
@@ -368,13 +405,226 @@ impl Tensor<'_> {
                     let bit = self.bit(offset, pos);
                     choices = choices
                         .chunks_exact(2)
-                        .map(|pair| self.select(bit, &pair[1], &pair[0]))
+                        .map(|pair| {
+                            #[cfg(feature = "packed-control-v8")]
+                            let selected = self.select_packed(bit, pair[1], pair[0]);
+                            #[cfg(not(feature = "packed-control-v8"))]
+                            let selected = self.select(bit, &pair[1], &pair[0]);
+                            selected
+                        })
                         .collect();
                     pos += 1;
                 }
-                choices.pop().unwrap()
+                let chosen = choices.pop().unwrap();
+                #[cfg(feature = "packed-control-v8")]
+                let chosen = self.unpack(chosen);
+                chosen
             })
             .reduce(|x, y| self.ext.mul(&x, &y))
             .unwrap_or_else(|| self.ext.one())
+    }
+}
+
+#[cfg(feature = "packed-control-v8")]
+impl Tensor<'_> {
+    /// Pack only unmasked, canonical field wires. Transcript::sample checks
+    /// every accepted challenge against p. All other entries are constants
+    /// or reduced products (the repeated product chip checks each residue).
+    /// This keeps the 16- or 32-bit lanes disjoint before XOR.
+    fn pack_point(&self, point: &[Extension]) -> Vec<Control> {
+        let b = self.builder;
+        let lanes = self.degree / 2;
+        let bits = 64 / lanes;
+        point
+            .iter()
+            .map(|x| {
+                assert_eq!(x.len(), self.degree);
+                std::array::from_fn(|i| {
+                    let half = &x[i * lanes..(i + 1) * lanes];
+                    let shifted: Vec<_> = half
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &word)| {
+                            if j == 0 {
+                                word
+                            } else {
+                                b.shl(word, (bits * j) as u32)
+                            }
+                        })
+                        .collect();
+                    b.bxor_multi(&shifted)
+                })
+            })
+            .collect()
+    }
+
+    fn unpack(&self, x: Control) -> Extension {
+        let b = self.builder;
+        let lanes = self.degree / 2;
+        let bits = 64 / lanes;
+        let mask = b.add_constant_64((1u64 << bits) - 1);
+        (0..self.degree)
+            .map(|i| {
+                let j = i % lanes;
+                let half = x[i / lanes];
+                let word = if j == 0 {
+                    half
+                } else {
+                    b.shr(half, (bits * j) as u32)
+                };
+                if j + 1 == lanes {
+                    word
+                } else {
+                    b.band(word, mask)
+                }
+            })
+            .collect()
+    }
+
+    /// The condition's MSB becomes the binary field scalar 0 or 1.
+    /// A single multiplication selects both halves, including bit 127.
+    fn select_packed(&self, condition: Wire, yes: Control, no: Control) -> Control {
+        let b = self.builder;
+        let (lo, hi) = b.bmul(
+            b.shr(condition, 63),
+            b.add_constant_64(0),
+            b.bxor(yes[0], no[0]),
+            b.bxor(yes[1], no[1]),
+        );
+        [b.bxor(lo, no[0]), b.bxor(hi, no[1])]
+    }
+
+    /// hidden_layout::intervals guarantees zero or 2^k for k in 0..=len.
+    /// The MSBs of the width bits thus encode k by parity. At each stage
+    /// retain only the prefix reachable by all smaller strides combined.
+    fn shifted(&self, point: &[Control], width: Wire, len: usize) -> Vec<Extension> {
+        assert!((1..=30).contains(&len));
+        let zero = [self.builder.add_constant_64(0); 2];
+        let flags: Vec<_> = (0..=len).map(|i| self.bit(width, i)).collect();
+        let mut values = point.to_vec();
+        for stage in (0..=len.ilog2()).rev() {
+            let stride = 1usize << stage;
+            let bits: Vec<_> = (0..=len)
+                .filter(|i| i & stride != 0)
+                .map(|i| flags[i])
+                .collect();
+            let shift = self.builder.bxor_multi(&bits);
+            values = (0..len + stride - 1)
+                .map(|i| {
+                    let at = |j| values.get(j).copied().unwrap_or(zero);
+                    self.select_packed(shift, at(i + stride), at(i))
+                })
+                .collect();
+        }
+        // A missing interval and a singleton both encode shift zero.
+        let present = self.builder.bxor_multi(&flags);
+        values
+            .into_iter()
+            .map(|x| self.unpack(self.select_packed(present, x, zero)))
+            .collect()
+    }
+}
+
+#[cfg(all(test, feature = "packed-control-v8"))]
+mod tests {
+    use super::*;
+    use crate::field::{F65521, KOALA_BEAR};
+    use binius_core::Word;
+
+    fn check_controls(field: FieldShape, dim: usize, logical: usize) {
+        let builder = CircuitBuilder::new();
+        let tensor = Tensor {
+            builder: &builder,
+            f: PrimeField::new(&builder, field.modulus),
+            ext: PcsAlgebra::new(&builder, field.modulus, field.degree, field.nonresidue),
+            degree: field.degree,
+        };
+        let input: Vec<_> = (0..logical.max(16))
+            .map(|_| field.alloc_private(&builder))
+            .collect();
+        let width = builder.add_inout();
+        let address = builder.add_inout();
+        let point = tensor.pack_point(&input);
+        let mut rows = tensor.shifted(&point[..logical], width, dim);
+        // Test every address of a dense window and each possible short tail.
+        for bits in 1..=WINDOW {
+            rows.push(tensor.window_monomial(address, &[point[..1 << bits].to_vec()]));
+        }
+        let products = tensor.products(&input[..1]);
+        assert_eq!(&products[1][1..], &input[0][1..]);
+        rows.push(products[1].clone());
+        let expected: Vec<Vec<_>> = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&word| {
+                        let target = builder.add_inout();
+                        builder.assert_eq("selected coefficient", word, target);
+                        target
+                    })
+                    .collect()
+            })
+            .collect();
+        let circuit = builder.build();
+        let cs = circuit.constraint_system();
+        for trial in 0..(dim + 2).max(16) {
+            let mut w = circuit.new_witness_filler();
+            let value = |i: usize, j: usize| match (i + j + trial) % 5 {
+                0 => field.modulus - 1,
+                1 => 0,
+                _ => (i as u64 * 0xace11236 + j as u64 * 0xef12345 + trial as u64) % field.modulus,
+            };
+            for (i, row) in input.iter().enumerate() {
+                for (j, &word) in row.iter().enumerate() {
+                    w[word] = Word(value(i, j));
+                }
+            }
+            w[width] = Word(if trial > dim { 0 } else { 1 << trial });
+            w[address] = Word(0xfedcba9876543210 | trial as u64);
+            for (i, row) in expected.iter().enumerate() {
+                for (j, &word) in row.iter().enumerate() {
+                    let limb = if i < dim {
+                        if trial > dim || i + trial >= logical {
+                            0
+                        } else {
+                            value(i + trial, j)
+                        }
+                    } else if i < dim + WINDOW {
+                        value(trial & ((1 << (i - dim + 1)) - 1), j)
+                    } else {
+                        (value(0, j) + u64::from(j == 0)) % field.modulus
+                    };
+                    w[word] = Word(limb);
+                }
+            }
+            circuit.populate_wire_witness(&mut w).unwrap();
+            cs.verify(w.value_vec()).unwrap();
+            for row in [0, dim + WINDOW - 1] {
+                let word = expected[row][field.degree - 1];
+                w[word].0 ^= 1;
+                assert!(cs.verify(w.value_vec()).is_err());
+                w[word].0 ^= 1;
+            }
+            // Row 1 is consumed only through packing. Rebuild all internal
+            // wires after flipping two bits that cancel in the packed word.
+            w[input[1][0]].0 ^= 1 << (8 * field.limb_bytes);
+            w[input[1][1]].0 ^= 1;
+            assert!(
+                circuit.populate_wire_witness(&mut w).is_err() || cs.verify(w.value_vec()).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn packed_controls_cover_all_widths_and_both_fields() {
+        for modulus in [F65521, KOALA_BEAR] {
+            let field = FieldShape::for_modulus(modulus).unwrap();
+            for dim in 1..=30 {
+                check_controls(field, dim, 10);
+            }
+            for logical in [34, 37] {
+                check_controls(field, 18, logical);
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 pub mod additive_fri;
 mod binding;
-pub mod blake2s;
-pub mod blake2s_word;
+pub mod blake3;
+pub mod blake3_word;
 mod capture;
 pub mod collection;
 mod collection_projection;

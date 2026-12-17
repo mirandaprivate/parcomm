@@ -2,7 +2,7 @@
 //! published at commit time. Each request samples fresh points after that.
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::{
     Prime65521, ShortBaseField, ShortExtensionField,
     koalabear::KoalaBear,
@@ -28,7 +28,7 @@ struct Private {
 }
 
 fn hiding_digest(root: &[u8; 32], salt: &[u8; 32]) -> [u8; 32] {
-    let mut hash = Blake2s256::new();
+    let mut hash = ProtocolHash::new();
     for (label, value) in [
         (
             b"domain".as_slice(),

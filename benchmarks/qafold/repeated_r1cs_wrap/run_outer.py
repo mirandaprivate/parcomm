@@ -9,6 +9,7 @@ import argparse
 import ctypes
 import errno
 import hashlib
+from blake3 import blake3
 import json
 import math
 import os
@@ -31,7 +32,7 @@ FIELDS = {
     "koalabear-ext4": ("parcomm-qafold-koalabear-8b", "KoalaBear/KoalaBear^4"),
 }
 OPERATIONS = (
-    "blake2s_compressions", "extension_products", "modular_sums",
+    "blake3_compressions", "extension_products", "modular_sums",
     "hash_batches", "product_batches", "sum_batches",
     "logical_port_words", "physical_port_words",
 )
@@ -57,6 +58,9 @@ def arguments():
     parser.add_argument("--outer-version", type=int, choices=BACKENDS, default=1,
                         help="require this outer prover and verifier version (default 1)")
     parser.add_argument("--native-dir", type=Path, required=True)
+    parser.add_argument("--native-tree-cache-mib", type=int,
+                        help="retain native Merkle levels between phases (MiB, v10 default 1024, "
+                             "other versions default 0, 0 selects full tree recomputation)")
     parser.add_argument("--field", required=True, choices=FIELDS)
     parser.add_argument("--description", type=Path, required=True, help="private dense BVA stream JSON")
     parser.add_argument("--input", required=True, help="signed i8 or little-endian i16 BVA file, or - for stdin")
@@ -152,15 +156,23 @@ def timing(data, rss, *keys):
 
 def native_prove(args, work, bundle):
     binary, field = FIELDS[args.field]
+    # This cap is independent of the outer FRI tree cache and lives only in
+    # the native prover. It is never part of the public statement or proof.
+    cap_mib = getattr(args, "native_tree_cache_mib", None)
+    if cap_mib is None:
+        cap_mib = 1024 if getattr(args, "outer_version", None) == 10 else 0
+    require(0 <= cap_mib < 1 << 44, "invalid native Merkle cache size")
     command = [
         args.native_dir.absolute() / binary, "prove",
         "--input", "-" if args.input == "-" else Path(args.input).absolute(),
         "--description", args.description.absolute(), "--output", bundle,
         "--threads", args.threads, "--chunk-log", args.chunk_log,
         "--interleave-log", args.interleave_log, "--packed-log", args.packed_log,
-        "--terminal-log", args.terminal_log, "--cache-mode", "recompute",
+        "--terminal-log", args.terminal_log, "--cache-mode", "cached" if cap_mib else "recompute",
         "--hidden-capacity", args.hidden_capacity.absolute(), "--zk-precommit", args.bin,
     ]
+    if cap_mib:
+        command.extend(("--native-tree-cache-mib", cap_mib))
     if getattr(args, "merged_switches", 0):
         command.extend(("--merged-switches", args.merged_switches))
     if args.private_points:
@@ -179,6 +191,12 @@ def native_prove(args, work, bundle):
     require(math.isclose(native["total_prover_seconds"], sum(native[k] for k in parts)),
             "inconsistent native prover time")
     native["proof_bytes"] = data["proof_bytes"]
+    if cap_mib:
+        retained = data.get("native_tree_cached_bytes")
+        require(data.get("cache_mode") == "cached" and type(retained) is int
+                and data.get("native_tree_cache_limit_bytes") == cap_mib << 20
+                and 0 < retained <= cap_mib << 20, "invalid native tree cache receipt")
+        native.update(native_tree_cache_limit_bytes=cap_mib << 20, native_tree_cached_bytes=retained)
     if getattr(args, "merged_switches", 0):
         require(data["prover_profile"]["pcs_decide_seconds"] == 0,
                 "unexpected standalone Decide in merged mode")
@@ -219,13 +237,13 @@ def proof_hash(path):
 
 def check_frame(proof, statements, version):
     # Bind the requested version even when no row happens to use a dot block.
-    magic = f"PCOUT{version:03}".encode()
+    magic = f"PCB3V{version:03}".encode()
     domain = f"ParComm/M4/collection-v4/outer-matrix/v{version}".encode()
     params = bytes(BATCH_LOGS + ([DOT_TERMS, DOT_BATCH_LOG] if version >= 3 else [])
                    + (PROJECTION_PARAMS if version >= 5 else [])
                    + (PAIRED_HASH_PARAMS if version >= 6 else [])
                    + (V7_PARAMS if version == 7 else []))
-    digest = hashlib.blake2s(domain + magic + params + b"[" + b",".join(statements) + b"]").digest()
+    digest = blake3(domain + magic + params + b"[" + b",".join(statements) + b"]").digest()
     with proof.open("rb") as stream:
         header = stream.read(48)
     # Projected versions carry the masked projection y before the proof proper.
@@ -240,10 +258,10 @@ def check_projected_ports(data, field, version=5):
     # Each M4 pair spans two physical rows. From v6 each physical hash
     # row packs two compressions, so pad hash columns to four calls.
     words = 4 + 2 * PROJECTION_PARAMS[1]
-    for op, width in (("blake2s_compressions", 35), ("extension_products", 3 * degree),
+    for op, width in (("blake3_compressions", 35), ("extension_products", 3 * degree),
                       ("modular_sums", 3), ("dot_blocks", (2 * DOT_TERMS + 1) * degree)):
         count = data[op]
-        alignment = 2 * PAIRED_HASH_PARAMS[0] if version >= 6 and op == "blake2s_compressions" else 2
+        alignment = 2 * PAIRED_HASH_PARAMS[0] if version >= 6 and op == "blake3_compressions" else 2
         words += ((count + alignment - 1) // alignment) * alignment * width
     require(data["logical_port_words"] == words, "invalid projected routing statistics")
 
@@ -281,7 +299,7 @@ def prove_and_verify(args, work, public):
             outer[key] = data[key]
         for op, batches, log in zip(OPERATIONS[:3], OPERATIONS[3:6], BATCH_LOGS):
             limit = 1 << log
-            if version >= 6 and op == "blake2s_compressions":
+            if version >= 6 and op == "blake3_compressions":
                 limit *= PAIRED_HASH_PARAMS[0]
             require(outer[op] > 0 and outer[batches] == (outer[op] + limit - 1) // limit,
                     "inconsistent outer batch count")

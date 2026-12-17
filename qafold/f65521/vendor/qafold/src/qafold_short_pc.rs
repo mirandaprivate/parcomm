@@ -10,7 +10,7 @@
 use core::marker::PhantomData;
 
 use crate::Error;
-use blake2::Blake2s256;
+use crate::ProtocolHash;
 use digest::Digest;
 use rand::RngCore;
 #[cfg(feature = "parallel")]
@@ -28,6 +28,7 @@ mod batch;
 #[path = "qafold_short_stream.rs"]
 mod stream;
 pub use stream::ShortQaStreamedCache;
+pub(crate) use stream::TopProducts;
 
 const TRANSCRIPT_DOMAIN: &[u8] = b"brakefold/qafold-short-pcs/v2";
 const LEAF_BASE_DOMAIN: &[u8] = b"qafold-short/base-row/v1";
@@ -40,7 +41,7 @@ const TRANSCRIPT_SOUNDNESS_SLACK_BITS: usize = 16;
 #[cfg(feature = "parallel")]
 const OPENING_PARALLEL_GRAIN: usize = 4096;
 
-/// A BLAKE2s Merkle root binding one encoded matrix.
+/// A BLAKE3 Merkle root binding one encoded matrix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ShortQaFoldCommitment {
     /// Root digest of the row-oriented codeword tree.
@@ -82,7 +83,7 @@ pub struct ShortQaFoldCommitmentCache<B: ShortBaseField> {
     encoded_entries: Vec<B>,
     n_ext_rows: usize,
     n_cols: usize,
-    tree: Blake2sMerkleTree,
+    tree: Blake3MerkleTree,
     // Allocation, QA encoding, witness release, and Merkle construction (ms).
     pub(crate) commit_timings: [f64; 4],
     #[cfg(feature = "profile-encoding")]
@@ -112,7 +113,7 @@ pub struct QaEncodingColumnProfile {
     pub stages: crate::qafold_short::QaEncodeProfile,
 }
 
-/// One BLAKE2s authentication path.
+/// One BLAKE3 authentication path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShortQaMerklePath {
     /// Sibling digests ordered from the leaf level to the root.
@@ -915,7 +916,7 @@ struct ExtensionRoundCache<B: ShortBaseField> {
     encoded_entries: Vec<B::Extension>,
     n_ext_rows: usize,
     n_cols: usize,
-    tree: Blake2sMerkleTree,
+    tree: Blake3MerkleTree,
 }
 
 type PreparedExtensionRound<B> = ([u8; DIGEST_BYTES], ExtensionRoundCache<B>);
@@ -1005,11 +1006,11 @@ impl<E: ShortFieldElement> VerifiedRound<E> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Blake2sMerkleTree {
+pub(crate) struct Blake3MerkleTree {
     levels: Vec<Vec<[u8; DIGEST_BYTES]>>,
 }
 
-impl Blake2sMerkleTree {
+impl Blake3MerkleTree {
     pub(crate) fn from_leaves(leaves: Vec<[u8; DIGEST_BYTES]>) -> Result<Self, Error> {
         Self::from_leaves_reusing(leaves, Vec::new())
     }
@@ -2042,7 +2043,7 @@ fn verify_litebullet<B: ShortBaseField>(
 }
 
 struct ShortTranscriptWriter<B: ShortBaseField> {
-    hasher: Blake2s256,
+    hasher: ProtocolHash,
     challenge_counter: u64,
     responses: Vec<B::Extension>,
 }
@@ -2050,7 +2051,7 @@ struct ShortTranscriptWriter<B: ShortBaseField> {
 impl<B: ShortBaseField> ShortTranscriptWriter<B> {
     fn new() -> Self {
         let mut transcript = Self {
-            hasher: Blake2s256::new(),
+            hasher: ProtocolHash::new(),
             challenge_counter: 0,
             responses: Vec::new(),
         };
@@ -2124,7 +2125,7 @@ impl<B: ShortBaseField> ShortTranscriptWriter<B> {
 }
 
 struct ShortTranscriptReader<'a, B: ShortBaseField> {
-    hasher: Blake2s256,
+    hasher: ProtocolHash,
     challenge_counter: u64,
     responses: &'a [B::Extension],
     response_cursor: usize,
@@ -2133,7 +2134,7 @@ struct ShortTranscriptReader<'a, B: ShortBaseField> {
 impl<'a, B: ShortBaseField> ShortTranscriptReader<'a, B> {
     fn new(responses: &'a [B::Extension]) -> Self {
         let mut transcript = Self {
-            hasher: Blake2s256::new(),
+            hasher: ProtocolHash::new(),
             challenge_counter: 0,
             responses,
             response_cursor: 0,
@@ -2216,7 +2217,7 @@ impl<'a, B: ShortBaseField> ShortTranscriptReader<'a, B> {
     }
 }
 
-pub(crate) fn absorb_framed(hasher: &mut Blake2s256, label: &[u8], bytes: &[u8]) {
+pub(crate) fn absorb_framed(hasher: &mut ProtocolHash, label: &[u8], bytes: &[u8]) {
     hasher.update((label.len() as u64).to_le_bytes());
     hasher.update(label);
     hasher.update((bytes.len() as u64).to_le_bytes());
@@ -2224,7 +2225,7 @@ pub(crate) fn absorb_framed(hasher: &mut Blake2s256, label: &[u8], bytes: &[u8])
 }
 
 fn derive_digest(
-    state: &Blake2s256,
+    state: &ProtocolHash,
     label: &[u8],
     counter: u64,
     coefficient: u64,
@@ -2239,7 +2240,7 @@ fn derive_digest(
 }
 
 fn derive_extension_challenge<B: ShortBaseField>(
-    state: &Blake2s256,
+    state: &ProtocolHash,
     label: &[u8],
     counter: u64,
     outer_attempt: u64,
@@ -2311,7 +2312,7 @@ fn parameter_digest<B: ShortBaseField>(
     index: usize,
     security_bits: usize,
 ) -> Result<[u8; DIGEST_BYTES], Error> {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", b"qafold-short-parameters/v4");
     absorb_framed(&mut hasher, b"field-name", B::NAME.as_bytes());
     absorb_framed(&mut hasher, b"modulus", &B::canonical_modulus_bytes());
@@ -2354,7 +2355,7 @@ fn parameter_digest<B: ShortBaseField>(
 // Large zero fills otherwise touch every page on the calling worker before any
 // column can be encoded. Indexed parallel collection initializes disjoint ranges
 // directly, spreading both the writes and NUMA first touch without unsafe storage.
-fn zeroed_field_vec<F: ShortFieldElement>(len: usize) -> Vec<F> {
+pub(crate) fn zeroed_field_vec<F: ShortFieldElement>(len: usize) -> Vec<F> {
     #[cfg(feature = "parallel")]
     if len >= 1 << 16 {
         return (0..len).into_par_iter().map(|_| F::zero()).collect();
@@ -2403,14 +2404,14 @@ fn build_base_tree<B: ShortBaseField>(
     encoded_entries: &[B],
     n_rows: usize,
     n_cols: usize,
-) -> Result<Blake2sMerkleTree, Error> {
+) -> Result<Blake3MerkleTree, Error> {
     build_base_tree_reusing(encoded_entries, n_rows, n_cols, None)
 }
 
 fn build_base_tree_reusing<B: ShortBaseField>(
     encoded_entries: &[B], n_rows: usize, n_cols: usize,
-    recycled: Option<Blake2sMerkleTree>,
-) -> Result<Blake2sMerkleTree, Error> {
+    recycled: Option<Blake3MerkleTree>,
+) -> Result<Blake3MerkleTree, Error> {
     if n_rows == 0
         || !n_rows.is_power_of_two()
         || n_cols == 0
@@ -2429,14 +2430,14 @@ fn build_base_tree_reusing<B: ShortBaseField>(
         |value, output| value.write_canonical_bytes(output),
         reusable,
     )?;
-    Blake2sMerkleTree::from_leaves_reusing(leaves, levels)
+    Blake3MerkleTree::from_leaves_reusing(leaves, levels)
 }
 
 fn build_extension_tree<B: ShortBaseField>(
     encoded_entries: &[B::Extension],
     n_rows: usize,
     n_cols: usize,
-) -> Result<Blake2sMerkleTree, Error> {
+) -> Result<Blake3MerkleTree, Error> {
     if n_rows == 0
         || !n_rows.is_power_of_two()
         || n_cols == 0
@@ -2452,7 +2453,7 @@ fn build_extension_tree<B: ShortBaseField>(
         LEAF_EXTENSION_DOMAIN,
         |value, output| value.write_canonical_bytes(output),
     )?;
-    Blake2sMerkleTree::from_leaves(leaves)
+    Blake3MerkleTree::from_leaves(leaves)
 }
 
 /// Hash complete canonical rows with the same framing and byte order as the
@@ -2502,7 +2503,7 @@ where W: Fn(&T, &mut [u8]) -> Result<(), Error> + Sync,
     append_hash_frame(&mut prefix, b"width", &(n_cols as u64).to_le_bytes());
     let message_bytes = prefix.len().checked_add(row_bytes).ok_or(Error::EncodingError)?;
     output.resize(n_rows, [0u8; DIGEST_BYTES]);
-    // Eight independent BLAKE2s messages use AVX2; do not change the hash or framing.
+    // Serialize each framed row once into the per-worker scratch buffer.
     let hash_tile = |scratch: &mut Vec<u8>, (tile, output): (usize, &mut [[u8; DIGEST_BYTES]])| -> Result<(), Error> {
         let buffer = &mut scratch[..message_bytes * output.len()];
         for (lane, message) in buffer.chunks_exact_mut(message_bytes).enumerate() {
@@ -2535,18 +2536,9 @@ fn append_hash_frame(output: &mut Vec<u8>, label: &[u8], bytes: &[u8]) {
     output.extend_from_slice(bytes);
 }
 fn hash_messages(buffer: &[u8], message_bytes: usize, output: &mut [[u8; DIGEST_BYTES]]) {
-    use blake2s_simd::{Params, many::{HashManyJob, hash_many}};
-    let parameters = Params::new();
-    debug_assert!(output.len() <= HASH_TILE);
-    // Bounded stack jobs avoid a heap allocation per tile at every tree level.
-    let mut jobs: [_; HASH_TILE] = core::array::from_fn(|row| {
-        let input = if row < output.len() { &buffer[row * message_bytes..(row + 1) * message_bytes] }
-            else { &[] };
-        HashManyJob::new(&parameters, input)
-    });
-    hash_many(&mut jobs[..output.len()]);
-    for (output, job) in output.iter_mut().zip(jobs) {
-        output.copy_from_slice(job.to_hash().as_bytes());
+    assert_eq!(buffer.len(), message_bytes * output.len());
+    for (input, digest) in buffer.chunks_exact(message_bytes).zip(output) {
+        *digest = *blake3::hash(input).as_bytes();
     }
 }
 fn hash_parent_level_reusing(children: &[[u8; DIGEST_BYTES]], mut output: Vec<[u8; DIGEST_BYTES]>) -> Vec<[u8; DIGEST_BYTES]> {
@@ -2576,7 +2568,7 @@ fn hash_parent_level_reusing(children: &[[u8; DIGEST_BYTES]], mut output: Vec<[u
 }
 
 fn hash_base_row<B: ShortBaseField>(row: &[B]) -> Result<[u8; DIGEST_BYTES], Error> {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", LEAF_BASE_DOMAIN);
     absorb_framed(&mut hasher, b"width", &(row.len() as u64).to_le_bytes());
     let mut encoded = vec![0u8; B::CANONICAL_BYTES];
@@ -2590,7 +2582,7 @@ fn hash_base_row<B: ShortBaseField>(row: &[B]) -> Result<[u8; DIGEST_BYTES], Err
 fn hash_extension_row<B: ShortBaseField>(
     row: &[B::Extension],
 ) -> Result<[u8; DIGEST_BYTES], Error> {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", LEAF_EXTENSION_DOMAIN);
     absorb_framed(&mut hasher, b"width", &(row.len() as u64).to_le_bytes());
     let mut encoded = vec![0u8; B::Extension::canonical_byte_len()];
@@ -2611,7 +2603,7 @@ fn hash_base_encoded_row<B: ShortBaseField>(
     if row >= n_rows || entries.len() != n_rows * n_cols {
         return Err(Error::EncodingError);
     }
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", LEAF_BASE_DOMAIN);
     absorb_framed(&mut hasher, b"width", &(n_cols as u64).to_le_bytes());
     let mut encoded = vec![0u8; B::CANONICAL_BYTES];
@@ -2632,7 +2624,7 @@ fn hash_extension_encoded_row<B: ShortBaseField>(
     if row >= n_rows || entries.len() != n_rows * n_cols {
         return Err(Error::EncodingError);
     }
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", LEAF_EXTENSION_DOMAIN);
     absorb_framed(&mut hasher, b"width", &(n_cols as u64).to_le_bytes());
     let mut encoded = vec![0u8; B::Extension::canonical_byte_len()];
@@ -2646,7 +2638,7 @@ fn hash_extension_encoded_row<B: ShortBaseField>(
 fn hash_terminal_vector<B: ShortBaseField>(
     values: &[B::Extension],
 ) -> Result<[u8; DIGEST_BYTES], Error> {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", TERMINAL_VECTOR_DOMAIN);
     absorb_framed(&mut hasher, b"length", &(values.len() as u64).to_le_bytes());
     let mut encoded = vec![0u8; B::Extension::canonical_byte_len()];
@@ -2658,7 +2650,7 @@ fn hash_terminal_vector<B: ShortBaseField>(
 }
 
 fn hash_inner(left: &[u8; DIGEST_BYTES], right: &[u8; DIGEST_BYTES]) -> [u8; DIGEST_BYTES] {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", INNER_DOMAIN);
     hasher.update(left);
     hasher.update(right);
@@ -2666,7 +2658,7 @@ fn hash_inner(left: &[u8; DIGEST_BYTES], right: &[u8; DIGEST_BYTES]) -> [u8; DIG
 }
 
 fn hash_inner_prefixed(
-    prefix: &Blake2s256,
+    prefix: &ProtocolHash,
     left: &[u8; DIGEST_BYTES],
     right: &[u8; DIGEST_BYTES],
 ) -> [u8; DIGEST_BYTES] {
@@ -3092,7 +3084,7 @@ fn sample_below(seed: [u8; DIGEST_BYTES], counter: &mut u64, upper: usize) -> Re
     let upper_u128 = upper as u128;
     let acceptance_limit = range - range % upper_u128;
     loop {
-        let mut hasher = Blake2s256::new();
+        let mut hasher = ProtocolHash::new();
         hasher.update(b"qafold-short-index/v1");
         hasher.update(seed);
         hasher.update(counter.to_le_bytes());
@@ -3492,7 +3484,7 @@ mod engineering_tests {
     use crate::FullPrime65521Ext8 as F;
     use rand::{SeedableRng, rngs::StdRng};
 
-    fn reference_tree(leaves: Vec<[u8; DIGEST_BYTES]>) -> Blake2sMerkleTree {
+    fn reference_tree(leaves: Vec<[u8; DIGEST_BYTES]>) -> Blake3MerkleTree {
         let mut levels = vec![leaves];
         while levels.last().unwrap().len() > 1 {
             levels.push(
@@ -3504,7 +3496,7 @@ mod engineering_tests {
                     .collect(),
             );
         }
-        Blake2sMerkleTree { levels }
+        Blake3MerkleTree { levels }
     }
 
     fn check_base_merkle_rows<B: ShortBaseField>(rows: usize, cols: usize, rng: &mut StdRng) {
@@ -3681,11 +3673,14 @@ mod engineering_tests {
                 .unwrap();
             assert_eq!(pending, verified);
             assert!(pc.verify_decide(&pp, &setup, &verified, &decide).unwrap());
-            let mut hasher = Blake2s256::new();
+            let mut hasher = ProtocolHash::new();
             hasher.update(commitment.root);
             hasher.update(opening.to_bytes().unwrap());
             hasher.update(decide.to_bytes().unwrap());
             let digest: [u8; 32] = hasher.finalize().into();
+            let wire = [commitment.root.to_vec(), opening.to_bytes().unwrap(),
+                        decide.to_bytes().unwrap()].concat();
+            assert_eq!(&digest, blake3::hash(&wire).as_bytes());
             digest
         };
         #[cfg(feature = "parallel")]
@@ -3699,9 +3694,9 @@ mod engineering_tests {
         assert_eq!(
             digest,
             [
-                0xbb, 0x49, 0x93, 0x47, 0x54, 0x32, 0xe1, 0xfb, 0x1a, 0xdb, 0x6e, 0x01, 0x81, 0xf8,
-                0x0a, 0x48, 0xd6, 0x25, 0x06, 0x9a, 0x88, 0x18, 0x2a, 0x6c, 0x72, 0x17, 0x15, 0xb6,
-                0x87, 0xf6, 0xd1, 0x77
+                0xbc, 0xa6, 0x80, 0x30, 0x13, 0x03, 0xb2, 0x78, 0xfe, 0x69, 0x26, 0x2d, 0x5e, 0x4b,
+                0x57, 0x61, 0xd6, 0xf7, 0xb6, 0x5f, 0xa5, 0xe4, 0xff, 0x91, 0x78, 0x0d, 0xf7, 0x4a,
+                0xcb, 0x17, 0xa6, 0x8e
             ]
         );
     }

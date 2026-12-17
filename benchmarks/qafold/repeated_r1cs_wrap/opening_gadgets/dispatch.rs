@@ -291,18 +291,16 @@ fn record(builder: &CircuitBuilder, index: usize, input: &[Wire], output: &[Wire
 }
 struct Compress;
 impl Hint for Compress {
-    const NAME: &'static str = "parcomm/collection-v3/blake2s/v1";
+    const NAME: &'static str = "parcomm/collection-v3/blake3/v1";
     fn shape(&self, _: &[usize]) -> (usize, usize) {
         (27, 8)
     }
     fn execute(&self, _: &[usize], input: &[Word], out: &mut [Word]) {
         let word = |i: usize| input[i].0 as u32;
-        let h = crate::upstream::blake2s::ref_compress(
-            std::array::from_fn(word),
-            std::array::from_fn(|i| word(8 + i)),
-            word(24),
-            word(25),
-            word(26),
+        let h = crate::upstream::blake3::ref_compress(
+            &std::array::from_fn(word),
+            &std::array::from_fn(|i| word(8 + i)),
+            word(24).into(), word(25), word(26),
         );
         out.copy_from_slice(&h.map(|x| Word(x.into())));
     }
@@ -311,15 +309,15 @@ pub(crate) fn compress(
     b: &CircuitBuilder,
     state: &[Wire; 8],
     block: &[Wire; 16],
-    lo: Wire,
-    hi: Wire,
-    last: Wire,
+    counter: Wire,
+    len: Wire,
+    flags: Wire,
 ) -> [Wire; 8] {
-    let mut input = [lo; 27];
+    let mut input = [counter; 27];
     input[..8].copy_from_slice(state);
     input[8..24].copy_from_slice(block);
-    input[25] = hi;
-    input[26] = last;
+    input[25] = len;
+    input[26] = flags;
     let output = b.call_hint(Compress, &[], &input);
     record(b, 0, &input, &output);
     output.try_into().unwrap()

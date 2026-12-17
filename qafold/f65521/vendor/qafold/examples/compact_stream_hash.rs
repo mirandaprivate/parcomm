@@ -1,5 +1,6 @@
 //! One execution of the streaming row-hash component, not an encoding benchmark.
-use blake2s_simd::{many::update_many, rows::{RowBatch, ROWS}, Params, State};
+use blake3::Hasher;
+use mikros_qafold::rows::{RowBatch, HASH_ROWS as ROWS};
 use rayon::prelude::*;
 use std::time::Instant;
 
@@ -21,12 +22,12 @@ fn main() {
     let mut prefix = Vec::new();
     frame(&mut prefix, b"domain", b"qafold-short/base-row/v1");
     frame(&mut prefix, b"width", &128u64.to_le_bytes());
-    let mut state = Params::new().to_state();
+    let mut state = Hasher::new();
     state.update(&prefix);
     let input: Vec<u8> = (0..rows * 16).map(|i| ((i * 79 + 13) % 256) as u8).collect();
     let started = Instant::now();
     let (initialization_seconds, update_seconds, finalize_seconds, leaves) = if mode == "compact" {
-        let mut batches: Vec<_> = (0..rows / ROWS).into_par_iter().map(|_| RowBatch::new(&state, ROWS)).collect();
+        let mut batches: Vec<_> = (0..rows / ROWS).into_par_iter().map(|_| RowBatch::new(&RowBatch::prefix(&prefix), ROWS)).collect();
         let initialization = started.elapsed().as_secs_f64();
         let started = Instant::now();
         for _ in 0..128 {
@@ -45,27 +46,27 @@ fn main() {
         let started = Instant::now();
         for _ in 0..128 {
             states.par_chunks_mut(ROWS).zip(input.par_chunks(16 * ROWS))
-                .for_each(|(states, input)| update_many(states.iter_mut().zip(input.chunks_exact(16))));
+                .for_each(|(states, input)| states.iter_mut().zip(input.chunks_exact(16)).for_each(|(h, b)| { h.update(b); }));
         }
         let updates = started.elapsed().as_secs_f64();
         let started = Instant::now();
-        let leaves: Vec<_> = states.into_par_iter().map(|s| *s.finalize().as_array()).collect();
+        let leaves: Vec<_> = states.into_par_iter().map(|s| *s.finalize().as_bytes()).collect();
         (initialization, updates, started.elapsed().as_secs_f64(), leaves)
     };
     // All rows, checked against the unchanged single-message State API.
     let expected: Vec<_> = (0..16).map(|row| {
         let mut expected = state.clone();
         for _ in 0..128 { expected.update(&input[row * 16..row * 16 + 16]); }
-        *expected.finalize().as_array()
+        *expected.finalize().as_bytes()
     }).collect();
     assert!(leaves.iter().enumerate().all(|(row, leaf)| *leaf == expected[row % 16]));
-    let mut digest = State::new();
+    let mut digest = Hasher::new();
     for leaf in &leaves { digest.update(leaf); }
     println!("{}", serde_json::json!({"scope":"streaming row hash only; one run",
         "log_rows":log_rows,"columns":128,"threads":threads,"variant":mode,
-        "legacy_state_bytes_per_row":std::mem::size_of::<State>(),
+        "legacy_state_bytes_per_row":std::mem::size_of::<Hasher>(),
         "compact_batch_bytes":std::mem::size_of::<RowBatch>(),"rows_per_batch":ROWS,
         "initialization_seconds":initialization_seconds,"update_seconds":update_seconds,
         "finalize_seconds":finalize_seconds,"verified":true,
-        "leaves_blake2s":digest.finalize().to_hex().as_str()}));
+        "leaves_blake3":digest.finalize().to_hex().as_str()}));
 }

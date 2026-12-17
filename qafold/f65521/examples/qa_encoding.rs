@@ -2,7 +2,7 @@
 use mikros_qafold::{ShortBaseField, ShortFieldElement};
 use mikros_qafold::qafold_short::ShortQaCode;
 use parcomm_qafold::field::F;
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -34,7 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let copy = profile.copy_wht.as_secs_f64();
     let multiply = profile.multiplication_wht.as_secs_f64();
     let elapsed = start.elapsed().as_secs_f64();
-    let mut hash = Blake2s256::new();
+    let mut hash = ProtocolHash::new();
     let mut bytes = [0u8; 16];
     for row in 0..2*n {
         for column in 0..columns {
@@ -45,6 +45,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", serde_json::json!({"scope":"encoding only; one run; not PCS or model prover time", "layout":"row-major-butterfly-tasks", "log_column_elements":log_n,"columns":columns,"field":F::NAME,"threads":threads,
         "setup_seconds":setup,"encoding_seconds":elapsed,
         "copy_wht_seconds":copy,"multiply_wht_seconds":multiply,"stage_time_kind":"sequential elapsed stages",
-        "codeword_blake2s":format!("{:x}", hash.finalize())}));
+        "codeword_blake3":format!("{:x}", hash.finalize())}));
     Ok(())
 }

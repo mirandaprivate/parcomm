@@ -12,7 +12,7 @@ use anyhow::{Result, ensure};
 use binius_alloc::GlobalAllocator;
 use binius_core::{InoutSegment, ValueTable, ValueVecLayout, Word, constraint_system::ValueIndex};
 use binius_frontend::{Circuit, CircuitBuilder, Wire};
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::ShortBaseField;
 use opening_gadgets::{
     dispatch,
@@ -92,7 +92,7 @@ impl Operation {
         for &word in &ports {
             builder.assert_zero("canonical u32", builder.shr(word, 32));
         }
-        let result = binius_circuits::blake2s::blake2s_compress(
+        let result = opening_gadgets::compress_cv(
             &builder,
             ports[..8].try_into().unwrap(),
             ports[8..24].try_into().unwrap(),
@@ -251,7 +251,7 @@ impl Collection {
     ) -> Result<Self> {
         let (control, schedule) =
             dispatch::collect(|| CollectionCircuit::prepare::<F>(public, claims))?;
-        let mut h = Blake2s256::new();
+        let mut h = ProtocolHash::new();
         h.update(b"ParComm/M4/collection-v3/public/v1");
         h.update(serde_json::to_vec(&(public, claims))?);
         Self::from_control(
@@ -275,7 +275,7 @@ impl Collection {
         } else {
             dispatch::collect(build)?
         };
-        let mut h = Blake2s256::new();
+        let mut h = ProtocolHash::new();
         if cfg!(feature = "matrix-routing") && schedule.is_sparse() {
             h.update(b"ParComm/M4/collection-v4/hidden/matrix-routing/v1");
         } else if schedule.is_sparse() {
@@ -350,7 +350,7 @@ impl Collection {
         };
         ensure!(expected == schedule.field, "incorrect repeated field");
         let [hashes, products] = schedule.counts;
-        eprintln!("blake2s_compressions={hashes} extension_products={products}");
+        eprintln!("blake3_compressions={hashes} extension_products={products}");
         let projected = schedule.projected;
         ensure!(
             !projected || fixed_logs.is_some() && cfg!(feature = "outer-projected-wiring"),
@@ -583,7 +583,7 @@ impl Collection {
                 tables.push(shard_table(shard, read));
             }
         }
-        // Keep only the operation ports, not the expanded BLAKE2s / field
+        // Keep only the operation ports, not the expanded BLAKE3 / field
         // witnesses. Release the control circuit and routing map before
         // starting the first chip. The prover consumes exactly one table
         // at a time and keeps the existing joint masked opening.

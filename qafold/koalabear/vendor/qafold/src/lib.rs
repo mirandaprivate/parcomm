@@ -5,6 +5,8 @@
 //! its original base-field coding policy. Field size alone is not a security claim.
 
 mod brakefold;
+mod protocol_hash;
+pub use protocol_hash::{Digest, ProtocolHash};
 pub mod full_extension;
 pub mod packed;
 pub mod qafold;

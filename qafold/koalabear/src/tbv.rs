@@ -295,8 +295,7 @@ pub(crate) fn compile_slots(
     })
 }
 
-/// Cache-tiled projection. Each tile sums at most 1024 signed values per lane
-/// in i64 (KoalaBear/i16: magnitude < 2^56); only global merging needs i128.
+/// Each 1024-row tile fits in i64 (magnitude < 2^56). Merge tiles in i128.
 pub fn project(term: &Term, values: &[i16], stride: usize) -> Vec<F> {
     let low_bits = (stride.ilog2() as usize).min(term.factors.len());
     let lanes = 1usize << low_bits;
@@ -310,41 +309,41 @@ pub fn project(term: &Term, values: &[i16], stride: usize) -> Vec<F> {
     let sums = high[..row_count.div_ceil(low.len())]
         .par_iter()
         .enumerate()
-        .map(|(tile, &prefix)| {
-            let mut acc = vec![[0i64; 4]; lanes];
-            if prefix == F::zero() {
-                return acc;
-            }
-            let rows = low.len().min(row_count - tile * low.len());
-            for (row, &suffix) in low[..rows].iter().enumerate() {
-                if suffix == F::zero() {
-                    continue;
-                }
-                let weight = prefix * suffix;
-                let coefficients: [i64; 4] = std::array::from_fn(|index| {
-                    weight.coefficients()[index].to_canonical_u64() as i64
-                });
-                let index = term.offset + (tile * low.len() + row) * lanes;
-                for lane in 0..lanes.min(values.len() - index) {
-                    let value = values[index + lane] as i64;
-                    for (sum, coefficient) in acc[lane].iter_mut().zip(coefficients) {
-                        *sum += value * coefficient;
-                    }
-                }
-            }
-            acc
-        })
         .fold(
-            || vec![[0i128; 4]; lanes],
-            |mut total, tile| {
-                for (total, tile) in total.iter_mut().zip(tile) {
-                    for (total, value) in total.iter_mut().zip(tile) {
-                        *total += value as i128;
+            || (vec![[0i64; 4]; lanes], vec![[0i128; 4]; lanes]),
+            |(mut acc, mut total), (tile, &prefix)| {
+                if prefix == F::zero() {
+                    return (acc, total);
+                }
+                let rows = low.len().min(row_count - tile * low.len());
+                let start = term.offset + tile * low.len() * lanes;
+                let tile_values = &values[start..(start + rows * lanes).min(values.len())];
+                for (row_values, suffixes) in tile_values.chunks(1024 * lanes).zip(low.chunks(1024))
+                {
+                    acc.fill([0; 4]);
+                    for (row, &suffix) in row_values.chunks(lanes).zip(suffixes) {
+                        if suffix == F::zero() {
+                            continue;
+                        }
+                        let coefficients = (prefix * suffix)
+                            .coefficients()
+                            .map(|c| c.to_canonical_u64() as i64);
+                        for (sums, &value) in acc.iter_mut().zip(row) {
+                            for (sum, coefficient) in sums.iter_mut().zip(coefficients) {
+                                *sum += value as i64 * coefficient;
+                            }
+                        }
+                    }
+                    for (sum, row) in total.iter_mut().zip(&acc) {
+                        for (dest, &value) in sum.iter_mut().zip(row) {
+                            *dest += i128::from(value);
+                        }
                     }
                 }
-                total
+                (acc, total)
             },
         )
+        .map(|(_, total)| total)
         .reduce(
             || vec![[0i128; 4]; lanes],
             |mut left, right| {
@@ -437,5 +436,154 @@ impl Query {
             }
         }
         result
+    }
+}
+
+// After the low bits have been consumed, each aligned dyadic term is still a
+// tensor times one scalar. Once the tensor is exhausted, the remaining bits
+// come from its global offset (including for the zero-padding predicate).
+pub(crate) struct FoldedQuery<'a> {
+    terms: &'a [Term],
+    scales: Vec<F>,
+    bit: usize,
+}
+
+fn add_pair(left: [F; 2], right: [F; 2]) -> [F; 2] {
+    [left[0] + right[0], left[1] + right[1]]
+}
+
+const CROSS_TILE: usize = 1024;
+
+// The two adjacent witness entries use the same higher-coordinate weight.
+// Bound each lane sum by 512 * (p - 1) before reducing it once per tile.
+fn project_pairs(
+    values: &[F],
+    low: &[F],
+    prepared: Option<&mikros_qafold::qafold_short::PreparedEncodingMultipliers<F>>,
+    scratch: &mut [F],
+) -> [F; 2] {
+    let products = &mut scratch[..values.len()];
+    products.copy_from_slice(values);
+    let low = &low[..values.len()];
+    if let Some(prepared) = prepared {
+        F::mul_assign_prepared_slice(products, low, prepared, 0);
+    } else {
+        F::mul_assign_slice(products, low);
+    }
+    let mut sums = [[0u64; B::EXTENSION_DEGREE]; 2];
+    for (index, value) in products.iter().enumerate() {
+        for (sum, c) in sums[index & 1].iter_mut().zip(value.coefficients()) {
+            *sum += c.to_canonical_u64();
+        }
+    }
+    sums.map(|s| F::from_coefficients(s.map(B::from_u64)))
+}
+
+impl<'a> FoldedQuery<'a> {
+    pub(crate) fn new(query: &'a Query, challenges: &[F]) -> Self {
+        let mut folded = Self {
+            terms: &query.terms,
+            scales: query.terms.iter().map(|term| term.scale).collect(),
+            bit: 0,
+        };
+        for &challenge in challenges {
+            folded.advance(challenge);
+        }
+        folded
+    }
+
+    pub(crate) fn advance(&mut self, challenge: F) {
+        for (term, scale) in self.terms.iter().zip(&mut self.scales) {
+            if let Some(pair) = term.factors.get(self.bit) {
+                *scale *= pair[0] + pair[1] * challenge;
+            } else if (term.offset >> self.bit) & 1 != 0 {
+                *scale *= challenge;
+            }
+        }
+        self.bit += 1;
+    }
+
+    pub(crate) fn terminal(&self) -> F {
+        self.scales
+            .iter()
+            .fold(F::zero(), |sum, &scale| sum + scale)
+    }
+
+    pub(crate) fn cross(&self, witness: &[F]) -> [F; 2] {
+        let bit = self.bit;
+        let project_term = |(term, &scale): (&Term, &F)| {
+            let start = term.offset >> bit;
+            if bit >= term.factors.len() {
+                // Even a singleton just past the active prefix can pair with
+                // its last witness element. Do not discard padding terms.
+                let mut cross = [F::zero(); 2];
+                let other = start ^ 1;
+                if let Some(&value) = witness.get(other) {
+                    cross[other & 1] = scale * value;
+                }
+                return cross;
+            }
+            if start >= witness.len() || scale == F::zero() {
+                return [F::zero(); 2];
+            }
+            let pair = term.factors[bit];
+            let tail = &term.factors[bit + 1..];
+            let end = (start + (term.len() >> bit)).min(witness.len());
+            let active = &witness[start..end];
+            let [even, odd] = if tail.len() <= 3 {
+                let mut sums = [F::zero(); 2];
+                for (index, values) in active.chunks(2).enumerate() {
+                    let weight = tail
+                        .iter()
+                        .enumerate()
+                        .fold(F::one(), |acc, (i, p)| acc * p[(index >> i) & 1]);
+                    for (sum, &value) in sums.iter_mut().zip(values) {
+                        *sum += weight * value;
+                    }
+                }
+                sums
+            } else {
+                let split = tail.len().min(CROSS_TILE.ilog2() as usize - 1);
+                let low = weights(&tail[..split])
+                    .into_iter()
+                    .flat_map(|v| [v, v])
+                    .collect::<Vec<_>>();
+                let (mid, high) = tiled_weights(&tail[split..], F::one());
+                // The same low weights are reused across tiles. Prepare them
+                // once to avoid a second Montgomery reduction per product.
+                let prepared = if active.len() >= 4 * CROSS_TILE {
+                    F::prepare_encoding_multipliers(&low)
+                } else {
+                    None
+                };
+                let project = |scratch: &mut [F; CROSS_TILE], (index, tile): (usize, &[F])| {
+                    let weight = mid[index % mid.len()] * high[index / mid.len()];
+                    if weight == F::zero() {
+                        return [F::zero(); 2];
+                    }
+                    project_pairs(tile, &low, prepared.as_ref(), scratch).map(|v| weight * v)
+                };
+                if active.len() >= 65536 {
+                    active
+                        .par_chunks(low.len())
+                        .enumerate()
+                        .map_init(|| [F::zero(); CROSS_TILE], project)
+                        .reduce(|| [F::zero(); 2], add_pair)
+                } else {
+                    let mut scratch = [F::zero(); CROSS_TILE];
+                    active
+                        .chunks(low.len())
+                        .enumerate()
+                        .map(|chunk| project(&mut scratch, chunk))
+                        .fold([F::zero(); 2], add_pair)
+                }
+            };
+            [even * pair[1] * scale, odd * pair[0] * scale]
+        };
+        self.terms
+            .par_iter()
+            .zip(&self.scales)
+            .map(project_term)
+            .reduce(|| [F::zero(); 2], add_pair)
     }
 }

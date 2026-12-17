@@ -1,0 +1,650 @@
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/native.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/native.rs
+@@ -168,7 +168,7 @@
+             );
+         }
+         let keys = match v.inner.implicit() {
+-            Some(system) => KeyCollection::build_implicit(system),
++            Some(system) => KeyCollection::build_shared(system),
+             None => KeyCollection::build(v.inner.constraint_system(), InoutSegment::Public),
+         };
+         let (key_bytes, logical_refs) = keys.shift_stats();
+--- a/binius/crates/prover/src/protocols/shift/phase_1.rs
++++ b/binius/crates/prover/src/protocols/shift/phase_1.rs
+@@ -64,6 +64,10 @@
+ 	// Accumulate the witness-and-batching rows of the public and hidden segments separately.
+ 	// The public words are the prefix of the value vector.
+ 	// Each segment's key ranges are relative to its own segment.
++	if key_collection.shared() {
++        let (g, _) = key_collection.bind::<F, P>(words, prepared);
++        return g.run_phase_1_sumcheck(oblong_weights, prepared.batched_eval, channel, alloc);
++    }
+ 	let tick = std::time::Instant::now();
+ 	let public = key_collection
+ 		.public
+@@ -164,6 +168,12 @@
+ 	///
+ 	/// Panics unless each segment's row count matches what its encoding accounts for.
+ 	pub fn from_segments(segments: [(&[P], &DenseShiftEncoding); 2]) -> Self {
++		Self::from_parts(segments)
++	}
++
++	pub(crate) fn from_parts<'a>(
++		segments: impl IntoIterator<Item = (&'a [P], &'a DenseShiftEncoding)>,
++	) -> Self where P: 'a {
+ 		let mut indices = Vec::new();
+ 		let mut values = Vec::new();
+ 
+--- a/binius/crates/prover/src/protocols/shift/phase_2.rs
++++ b/binius/crates/prover/src/protocols/shift/phase_2.rs
+@@ -74,6 +74,30 @@
+ 	Channel: IPProverChannel<F>,
+ 	A: Allocator,
+ {
++    // Preserve the standalone phase API. The combined prover passes its
++    // existing binding directly to prove_bound and never takes this path.
++    let bound = key_collection.shared().then(|| key_collection.bind::<F, P>(words, prepared).1);
++    prove_bound::<F,P,Channel,A>(key_collection,bound,words,prepared,phase_1_output,shift_ind_eval,epsilon,channel,alloc)
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(super) fn prove_bound<F, P, Channel, A>(
++	key_collection: &KeyCollection,
++	bound: Option<super::key_collection::Bound<'_, F>>,
++	words: SegmentWords<'_>,
++	prepared: &PreparedOperandClaims<F>,
++	phase_1_output: Phase1Output<F>,
++	shift_ind_eval: F,
++	epsilon: F,
++	channel: &mut Channel,
++	alloc: &A,
++) -> ShiftOutput<F>
++where
++	F: BinaryField,
++	P: PackedField<Scalar = F>,
++	Channel: IPProverChannel<F>,
++	A: Allocator,
++{
+ 	let Phase1Output {
+ 		r_j,
+ 		inner,
+@@ -94,8 +118,10 @@
+ 	let hidden_folded = folder.fold::<P, _>(alloc, words.hidden);
+ 
+ 	let tick = std::time::Instant::now();
+-	let (public_monster, hidden_monster) =
+-		key_collection.build_monster_segments(alloc, prepared, shift_ind_eval, &inner, &outer);
++	let (public_monster, hidden_monster) = match bound {
++		Some(bound) => bound.finish::<P, _>(alloc, prepared, shift_ind_eval, &inner, &outer),
++		None => key_collection.build_monster_segments(alloc, prepared, shift_ind_eval, &inner, &outer),
++	};
+ 	eprintln!("native_shift_monster_s={:.9}", tick.elapsed().as_secs_f64());
+ 
+ 	// Both halves of the sumcheck share one word-index space, spanning the wider segment.
+--- a/binius/crates/prover/src/protocols/shift/prove.rs
++++ b/binius/crates/prover/src/protocols/shift/prove.rs
+@@ -12,7 +12,7 @@
+ 	claims::OperandClaims,
+ 	key_collection::KeyCollection,
+ 	phase_1::prove_phase_1,
+-	phase_2::{ShiftOutput, prove_phase_2},
++	phase_2::{ShiftOutput, prove_bound},
+ 	shift_ind::{ShiftChallengePoint, ShiftIndSumcheck},
+ };
+ 
+@@ -77,14 +77,14 @@
+ 	let oblong_weights = domain_subspace.lagrange_evals_buffer(prepared.r_zhat_prime);
+ 
+ 	// Phase 1: bind the shift variant, the shift amount, and the bit position.
+-	let phase_1_output = prove_phase_1::<_, P, _, _>(
+-		key_collection,
+-		words,
+-		&prepared,
+-		oblong_weights.as_ref(),
+-		channel,
+-		alloc,
+-	);
++	let (phase_1_output, bound) = if key_collection.shared() {
++		let tick = std::time::Instant::now();
++		let (g, bound) = key_collection.bind::<F, P>(words, &prepared);
++		eprintln!("native_shift_g_s={:.9}", tick.elapsed().as_secs_f64());
++		(g.run_phase_1_sumcheck(oblong_weights.as_ref(), prepared.batched_eval, channel, alloc), Some(bound))
++	} else {
++		(prove_phase_1::<_, P, _, _>(key_collection, words, &prepared, oblong_weights.as_ref(), channel, alloc), None)
++	};
+ 
+ 	// Phases 2 and 3 bind the two bit indices the shift indicators chain through.
+ 	// Phase 2 takes the intermediate word's, phase 3 the reduction's first-factor output bit.
+@@ -113,8 +113,9 @@
+ 
+ 	// Phase 4 reduces to the final challenges and witness evaluation.
+ 	// It runs against the constraint-matrix multilinear, scaled by the three factors above.
+-	prove_phase_2::<_, P, _, _>(
++	prove_bound::<_, P, _, _>(
+ 		key_collection,
++		bound,
+ 		words,
+ 		&prepared,
+ 		phase_1_output,
+--- a/binius/crates/prover/src/protocols/shift/key_collection/mod.rs
++++ b/binius/crates/prover/src/protocols/shift/key_collection/mod.rs
+@@ -8,6 +8,9 @@
+ mod dense_shift_encoding;
+ mod key;
+ mod key_segment;
++mod shared;
++
++pub(super) use shared::Bound;
+ 
+ pub use collection::KeyCollection;
+ pub use dense_shift_encoding::DenseShiftEncoding;
+--- a/binius/crates/prover/src/protocols/shift/key_collection/builder.rs
++++ b/binius/crates/prover/src/protocols/shift/key_collection/builder.rs
+@@ -641,6 +641,7 @@
+ 	KeyCollection {
+ 		public: build_segment(&offsets[..=n_public_words], &refs, &public_codes),
+ 		hidden: build_segment(&offsets[n_public_words..], &refs, &hidden_codes),
++		runs: Vec::new(),
+ 	}
+ }
+ 
+@@ -797,6 +798,7 @@
+ 			KeyCollection {
+ 				public: build_segment(lists.0),
+ 				hidden: build_segment(hidden),
++				runs: Vec::new(),
+ 			}
+ 		}
+ 	}
+--- a/binius/crates/prover/src/protocols/shift/key_collection/collection.rs
++++ b/binius/crates/prover/src/protocols/shift/key_collection/collection.rs
+@@ -33,6 +33,8 @@
+ 	pub public: KeySegment,
+ 	/// The keys of the hidden segment: private words.
+ 	pub hidden: KeySegment,
++	/// Template-local private words follow the hidden prefix. Empty for ordinary keys.
++	pub(super) runs: Vec<super::shared::Run>,
+ }
+ 
+ impl KeyCollection {
+@@ -48,6 +50,9 @@
+ 		};
+ 		account(&self.public, 1);
+ 		account(&self.hidden, 1);
++		for run in &self.runs {
++			account(&run.segment, run.instances);
++		}
+ 		(bytes, refs)
+ 	}
+ 
+@@ -80,7 +85,14 @@
+ 	/// log_witness_words = ceil_log2( hidden segment length in words )
+ 	/// ```
+ 	pub const fn log_witness_words(&self) -> usize {
+-		log2_ceil_usize(self.hidden.n_words())
++		let mut count = self.hidden.n_words();
++		let mut i = 0;
++		let runs = self.runs.as_slice();
++		while i < runs.len() {
++			count += runs[i].segment.n_words() * runs[i].instances;
++			i += 1;
++		}
++		log2_ceil_usize(count)
+ 	}
+ 
+ 	/// Builds the constraint-matrix multilinear's two segments.
+@@ -108,6 +120,7 @@
+ 	where
+ 		F: BinaryField,
+ 	{
++		assert!(self.runs.is_empty(), "shared shift keys require transcript-local coefficients");
+ 		let r_v_tensor = eq_ind_partial_eval::<F>(&inner.variant);
+ 		let r_s_tensor = eq_ind_partial_eval::<F>(&inner.amount);
+ 
+@@ -214,6 +227,10 @@
+ 	fn serialize(&self, mut write_buf: impl BufMut) -> Result<(), SerializationError> {
+ 		// Version for forward compatibility; version 3 introduced the dense shift encoding, and
+ 		// version 4 dropped the operation from keys, which now span every operand column.
++		// Never export just the prefix of an in-memory template plan as a v4 key.
++		if !self.runs.is_empty() {
++			return Err(SerializationError::InvalidConstruction { name: "local shared keys" });
++		}
+ 		const VERSION: u32 = 4;
+ 		VERSION.serialize(&mut write_buf)?;
+ 
+@@ -235,7 +252,7 @@
+ 		let public = KeySegment::deserialize(&mut read_buf)?;
+ 		let hidden = KeySegment::deserialize(read_buf)?;
+ 
+-		Ok(KeyCollection { public, hidden })
++		Ok(KeyCollection { public, hidden, runs: Vec::new() })
+ 	}
+ }
+ 
+--- /dev/null
++++ b/binius/crates/prover/src/protocols/shift/key_collection/shared.rs
+@@ -0,0 +1,424 @@
++//! Reuse template shift keys and keep challenge-dependent state bounded.
++//! The global prefix retains every port alias. Private template wires have
++//! disjoint owners and need only one key table per family.
++use super::{KeyCollection, KeySegment, key::Key};
++use crate::protocols::shift::{
++	PreparedOperandClaims, SegmentWords, ShiftChallenge, monster::OuterSlotWeights,
++	phase_1::SparseShiftRows,
++};
++use binius_alloc::{Allocator, VecLike};
++use binius_core::{
++	constraint_system::{
++		InoutSegment, ValueIndex, ValueSegment,
++		implicit::{Implicit, RowCounts},
++	},
++	word::Word,
++};
++use binius_field::{BinaryField, Field, PackedField, WideMul};
++use binius_math::{FieldBuffer, FieldVec, multilinear::eq::eq_ind_partial_eval};
++use binius_utils::{checked_arithmetics::log2_ceil_usize, rayon::prelude::*};
++
++#[derive(Clone, Debug)]
++pub(super) struct Run {
++	pub(super) segment: KeySegment,
++	pub(super) instances: usize,
++	start: [usize; 4],
++	stride: [usize; 4],
++}
++
++// The first index of each operand column in the shared equality tensor.
++// ZERO, AND, IMUL and BMUL have separate global row counters.
++impl Run {
++	fn offsets(&self, instance: usize) -> [usize; 14] {
++		let [z, a, i, b] = std::array::from_fn(|t| self.start[t] + instance * self.stride[t]);
++		[z, a, a, a, i, i, i, i, b, b, b, b, b, b]
++	}
++}
++
++impl KeyCollection {
++	pub(crate) fn shared(&self) -> bool {
++		!self.runs.is_empty()
++	}
++
++	/// A local plan is only built for the compiler's prefix-plus-private-tail
++	/// layout. Noncanonical families (including any alias into the tail) use
++	/// the original builder. The verifier always uses the entire relation.
++	pub fn build_shared(cs: &Implicit) -> Self {
++		cs.validate().expect("validated template relation");
++		let Some((control, operations)) = cs.families.split_first() else {
++			unreachable!()
++		};
++		if control.instances != 1 || operations.is_empty() {
++			return Self::build_implicit(cs);
++		}
++		let tail = operations
++			.iter()
++			.map(|f| f.instances * f.template.n_private)
++			.sum::<usize>();
++		let prefix = cs.header.n_private - tail;
++		let mut end = prefix;
++		for (idx, f) in cs.families.iter().enumerate() {
++			for inst in 0..f.instances {
++				for port in 0..f.template.n_inout {
++					let src = f.resolve(inst, ValueIndex::inout(port as u32));
++					if src.segment() == ValueSegment::Private && src.index() as usize >= prefix {
++						return Self::build_implicit(cs);
++					}
++				}
++			}
++			if f.template.n_private != 0 {
++				let start = f.resolve(0, ValueIndex::private(0)).index() as usize;
++				if idx == 0 {
++					if start + f.template.n_private > prefix {
++						return Self::build_implicit(cs);
++					}
++				} else {
++					if start != end {
++						return Self::build_implicit(cs);
++					}
++					end += f.instances * f.template.n_private;
++				}
++			}
++		}
++		if end != cs.header.n_private || tail == 0 {
++			return Self::build_implicit(cs);
++		}
++
++		// Project only the key builder's input. Do not delete rows, renumber
++		// columns, change the verifier relation, or touch the original templates.
++		let mut projected = cs.clone();
++		projected.header.n_private = prefix;
++		let mut runs = Vec::new();
++		let mut start = control.template.row_counts();
++		for f in &mut projected.families[1..] {
++			let stride = f.template.row_counts();
++			if f.template.n_private != 0 {
++				let segment = Self::build(&f.template, InoutSegment::Public).hidden;
++				runs.push(Run {
++					segment,
++					instances: f.instances,
++					start,
++					stride,
++				});
++				let t = std::sync::Arc::make_mut(&mut f.template);
++				for op in t
++					.zero_constraints
++					.iter_mut()
++					.flat_map(|x| &mut x.0)
++					.chain(t.and_constraints.iter_mut().flat_map(|x| &mut x.0))
++					.chain(t.imul_constraints.iter_mut().flat_map(|x| &mut x.0))
++					.chain(t.bmul_constraints.iter_mut().flat_map(|x| &mut x.0))
++				{
++					op.retain(|term| term.value_index.segment() != ValueSegment::Private);
++				}
++			}
++			for j in 0..4 {
++				start[j] += f.instances * stride[j];
++			}
++		}
++		assert_eq!(start, cs.counts);
++		let mut keys = Self::build_implicit(&projected);
++		keys.runs = runs;
++		keys
++	}
++}
++
++// Each column uses its operation's global row offset. The wide result can
++// be combined across shift pairs before reduction in the second phase.
++#[inline(always)]
++fn weighted<F: Field>(
++	key: &Key,
++	segment: &KeySegment,
++	tensor: &[F],
++	weights: &[F],
++	base: &[usize; 14],
++) -> <F as WideMul>::Output {
++	let mut refs =
++		segment.constraint_indices[key.range.start as usize..key.range.end as usize].iter();
++	let mut wide = <F as WideMul>::Output::default();
++	let Some(first) = refs.next() else {
++		return wide;
++	};
++	let mut col = first.operand_index as usize;
++	let mut sum = tensor[base[col] + first.constraint_index as usize];
++	for r in refs {
++		let next = r.operand_index as usize;
++		if col != next {
++			wide += F::wide_mul(sum, weights[col]);
++			col = next;
++			sum = F::ZERO;
++		}
++		sum += tensor[base[col] + r.constraint_index as usize];
++	}
++	wide + F::wide_mul(sum, weights[col])
++}
++
++// At most 32 MiB for each of the two nonrepeated segments, independent
++// of the number of local template instances. Coefficients never cross proofs.
++const CACHE_PREFIX: bool = option_env!("PARCOMM_SHIFT_RECOMPUTE").is_none();
++const LIMIT: usize = 32 << 20;
++
++struct Part<'a, F> {
++	segment: &'a KeySegment,
++	instances: usize,
++	run: Option<&'a Run>,
++	values: Option<Vec<F>>,
++}
++
++pub(crate) struct Bound<'a, F> {
++	public: Part<'a, F>,
++	hidden: Vec<Part<'a, F>>,
++}
++
++impl<'a, F: BinaryField> Part<'a, F> {
++	fn bind<P: PackedField<Scalar = F>>(
++		segment: &'a KeySegment,
++		run: Option<&'a Run>,
++		words: &[Word],
++		prepared: &PreparedOperandClaims<F>,
++	) -> (Self, Vec<P>) {
++		let instances = run.map_or(1, |x| x.instances);
++		let width = segment.n_words();
++		assert_eq!(words.len(), instances * width);
++		let mut part = Self {
++			segment,
++			instances,
++			run,
++			values: None,
++		};
++		if run.is_none() {
++			if !CACHE_PREFIX || segment.keys.len() > LIMIT / size_of::<F>() {
++				return (part, segment.build_g::<F, P>(words, prepared).into_vec());
++			}
++			// Large port fan-outs make the reference scan expensive. Keep their
++			// coefficients, including words with no set bits, for phase two.
++			part.values = Some(
++				segment
++					.keys
++					.par_iter()
++					.with_min_len(4096)
++					.map(|key| {
++						key.accumulate(
++							&segment.constraint_indices,
++							&prepared.r_x_tensor,
++							&prepared.operand_weights,
++						)
++					})
++					.collect(),
++			);
++		}
++
++		const {
++			assert!(P::WIDTH <= 8);
++		}
++		let packed_row = Word::BITS / P::WIDTH;
++		let slots = segment.dense_shift_enc.len() * packed_row;
++		let zeros = || vec![P::default(); slots];
++		let masks: Vec<_> = (0..1usize << P::WIDTH)
++			.map(|mask| P::make_mask((0..P::WIDTH).map(|i| mask & (1 << i) != 0)))
++			.collect();
++		let lane_mask = (1u64 << P::WIDTH) - 1;
++		let cache = part.values.as_deref().unwrap_or(&[]);
++		// Repeated tasks own whole instances. The global prefix instead uses
++		// simple word ranges, indexed by their absolute position.
++		let unit = if run.is_some() { width } else { 8192 };
++		let sums = words
++			.par_chunks(unit)
++			.enumerate()
++			.with_min_len((8192 / unit).max(1))
++			.fold(zeros, |mut acc, (idx, slice)| {
++				let (offsets, first) = match run {
++					Some(r) => (r.offsets(idx), 0),
++					None => ([0; 14], idx * unit),
++				};
++				for (j, word) in slice.iter().enumerate() {
++					if word.0 == 0 {
++						continue;
++					}
++					let range = &segment.key_ranges[first + j];
++					for k in range.start as usize..range.end as usize {
++						let key = &segment.keys[k];
++						let a = if run.is_none() {
++							cache[k]
++						} else {
++							F::reduce(weighted(
++								key,
++								segment,
++								&prepared.r_x_tensor,
++								&prepared.operand_weights,
++								&offsets,
++							))
++						};
++						let start = key.dense_shift_idx as usize * packed_row;
++						let row = &mut acc[start..start + packed_row];
++						let packed = P::broadcast(a);
++						let mut bits = word.0;
++						// Consume the occupied bytes in lane-sized groups.
++						for chunk in row.chunks_exact_mut(8 / P::WIDTH) {
++							if bits == 0 {
++								break;
++							}
++							for dst in chunk {
++								*dst += packed.select(&masks[(bits & lane_mask) as usize]);
++								bits >>= P::WIDTH;
++							}
++						}
++					}
++				}
++				acc
++			})
++			.reduce_with(|mut a, b| {
++				a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
++				a
++			})
++			.unwrap_or_else(zeros);
++		(part, sums)
++	}
++
++	#[inline(always)]
++	fn word(&self, index: usize, scalars: &[F], prepared: &PreparedOperandClaims<F>) -> F {
++		let mut total = <F as WideMul>::Output::default();
++		if let Some(cache) = &self.values {
++			let range = &self.segment.key_ranges[index];
++			let start = range.start as usize;
++			for (i, key) in self.segment.word_keys(index).iter().enumerate() {
++				total += F::wide_mul(cache[start + i], scalars[key.dense_shift_idx as usize]);
++			}
++		} else {
++			let stride = prepared.operand_weights.len();
++			if let Some(run) = self.run {
++				let width = self.segment.n_words();
++				let offsets = run.offsets(index / width);
++				for key in self.segment.word_keys(index % width) {
++					let pos = key.dense_shift_idx as usize * stride;
++					total += weighted(
++						key,
++						self.segment,
++						&prepared.r_x_tensor,
++						&scalars[pos..pos + stride],
++						&offsets,
++					);
++				}
++			} else {
++				for key in self.segment.word_keys(index) {
++					let pos = key.dense_shift_idx as usize * stride;
++					total += key.accumulate_wide(
++						&self.segment.constraint_indices,
++						&prepared.r_x_tensor,
++						&scalars[pos..pos + stride],
++					);
++				}
++			}
++		}
++		F::reduce(total)
++	}
++}
++
++impl KeyCollection {
++	pub(crate) fn bind<F: BinaryField, P: PackedField<Scalar = F>>(
++		&self,
++		words: SegmentWords<'_>,
++		prepared: &PreparedOperandClaims<F>,
++	) -> (SparseShiftRows<P>, Bound<'_, F>) {
++		let (public, public_g) = Part::bind::<P>(&self.public, None, words.public, prepared);
++		let (prefix, mut tail) = words.hidden.split_at(self.hidden.n_words());
++		let (control, control_g) = Part::bind::<P>(&self.hidden, None, prefix, prepared);
++		let mut hidden = vec![control];
++		let mut rows = vec![public_g, control_g];
++		for run in &self.runs {
++			let (slice, rest) = tail.split_at(run.instances * run.segment.n_words());
++			let (part, g) = Part::bind::<P>(&run.segment, Some(run), slice, prepared);
++			hidden.push(part);
++			rows.push(g);
++			tail = rest;
++		}
++		assert!(tail.is_empty());
++		let bound = Bound { public, hidden };
++		let parts = std::iter::once(&bound.public).chain(&bound.hidden);
++		let g = SparseShiftRows::from_parts(
++			rows.iter()
++				.zip(parts)
++				.map(|(g, part)| (g.as_slice(), &part.segment.dense_shift_enc)),
++		);
++		(g, bound)
++	}
++}
++
++impl<F: BinaryField> Bound<'_, F> {
++	pub(crate) fn finish<P: PackedField<Scalar = F>, A: Allocator>(
++		self,
++		alloc: &A,
++		prepared: &PreparedOperandClaims<F>,
++		h: F,
++		inner: &ShiftChallenge<F>,
++		outer: &ShiftChallenge<F>,
++	) -> (FieldVec<P, A>, FieldVec<P, A>) {
++		let variant = eq_ind_partial_eval::<F>(&inner.variant);
++		let amount = eq_ind_partial_eval::<F>(&inner.amount);
++		let outer = OuterSlotWeights::<F>::new(outer);
++		let fold = |parts: Vec<Part<'_, F>>| {
++			let words = parts
++				.iter()
++				.map(|part| part.instances * part.segment.n_words())
++				.sum::<usize>();
++			let log = log2_ceil_usize(words);
++			let capacity = 1 << log.saturating_sub(P::LOG_WIDTH);
++			let mut values = alloc.alloc::<P>(capacity);
++			values.resize(capacity, P::default());
++			let mut first = 0;
++			// Each part has its own dense ordering of shift pairs. Handle
++			// unaligned edges separately so a pack can straddle two families.
++			for part in parts {
++				let mut factors: Vec<F> = part
++					.segment
++					.dense_shift_enc
++					.iter()
++					.map(|[lo, hi]| {
++						h * variant.as_ref()[lo.variant as usize]
++							* amount.as_ref()[lo.amount as usize]
++							* outer.weight(hi)
++					})
++					.collect::<Vec<_>>();
++				if part.values.is_none() {
++					factors = factors
++						.into_iter()
++						.flat_map(|scalar| {
++							prepared
++								.operand_weights
++								.iter()
++								.map(move |&weight| scalar * weight)
++						})
++						.collect();
++				}
++				let end = first + part.instances * part.segment.n_words();
++				let mut at = first;
++				while at < end && at % P::WIDTH != 0 {
++					values[at / P::WIDTH]
++						.set(at % P::WIDTH, part.word(at - first, &factors, prepared));
++					at += 1;
++				}
++				if at < end {
++					values[at / P::WIDTH..end / P::WIDTH]
++						.par_iter_mut()
++						.enumerate()
++						.with_min_len(512)
++						.for_each(|(idx, dst)| {
++							let local = at - first + idx * P::WIDTH;
++							*dst = P::from_scalars(
++								(0..P::WIDTH).map(|j| part.word(local + j, &factors, prepared)),
++							);
++						});
++					at = end / P::WIDTH * P::WIDTH;
++					while at < end {
++						values[at / P::WIDTH]
++							.set(at % P::WIDTH, part.word(at - first, &factors, prepared));
++						at += 1;
++					}
++				}
++				first = end;
++			}
++			FieldBuffer::new(log, values)
++		};
++		(fold(vec![self.public]), fold(self.hidden))
++	}
++}

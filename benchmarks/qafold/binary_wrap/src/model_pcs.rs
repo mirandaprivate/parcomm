@@ -326,8 +326,8 @@ impl NativeWires {
 }
 
 pub fn hiding_digest(root: &[u8; 32], salt: &[u8; 32]) -> [u8; 32] {
-    use blake2::{Blake2s256, Digest};
-    let mut hash = Blake2s256::new();
+    use mikros_qafold::{ProtocolHash, Digest};
+    let mut hash = ProtocolHash::new();
     for (label, value) in [
         (b"domain".as_slice(), hashes::COMMITMENT_DOMAIN),
         (b"root".as_slice(), root.as_slice()),

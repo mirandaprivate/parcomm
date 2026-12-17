@@ -1,0 +1,386 @@
+{
+  "date": "2026-12-16",
+  "cpu": "Intel Core i7-8700K, WSL, AVX2",
+  "order": [
+    "base8",
+    "new8",
+    "cap8",
+    "cap16",
+    "new16",
+    "base16"
+  ],
+  "toolchain": "nightly-2026-03-21",
+  "profile": "release, lto=off, debug=0, target-cpu=native",
+  "source_sha256": {
+    "base/f65521": "5753d4e48d62e4ab44511feab407d241dc9cab074f799f6d50e0371ecadc58ab",
+    "candidate/f65521": "e81f20bc790ebd157aebd1b32b6e7c5fec0b7fdec886a5a2bf3e6d47f80223f2",
+    "candidate/koalabear": "0d9898f07fdd59bdce1926e247830285cbd3c698b3ac0660a9c9211e6732bf40",
+    "base/koalabear": "e1e3f2e2f2c3ce7fb70f7e123e9edd053c7877f9c40d62d20f982986b04df397"
+  },
+  "binaries_sha256": {
+    "base8/release/examples/interleaved_regression": "17ee2586c866b4c77c9d8e7f2e5366ffe0f7b1953bf59ea2b2c100cc649852ca",
+    "new8/release/examples/interleaved_regression": "816ff1982f1257c660cb913bcf48ad5ece8cf4e22bba0877476ad96a2ca7f4a5",
+    "new16/release/examples/interleaved_regression": "b68143ab6597156d9c69262a3bd99617f79fd6e97d29ae7260974f3477dc971f",
+    "base16/release/examples/interleaved_regression": "62aab9f2b8b074cd1b3c1a73c1bc818f7a9ffadd426ba4af47d79ac37181228c",
+    "outer/native/parcomm-qafold": "d5027938e7d3b0573986d0c7f70df9eaa65fac80b30c9e8556904441ea1efd2f",
+    "outer/native/parcomm-qafold-koalabear-8b": "82fe9faa405c5ac102aab046807662c74c905f3179a868ed0ff7537ea1341ed5",
+    "outer/tree/target/release/model_zk": "da8e2802269de688a89776dd7f6bc7b3a99bcd8a100713a9446fd8b865991fd3"
+  },
+  "cases": {
+    "base8": {
+      "command": "/tmp/pc-native-parcomm-1216/base8/release/examples/interleaved_regression 29 7 6 recompute 15 66 prefix",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "recompute",
+        "chunk_log": 15,
+        "commit_seconds": 2.3441982,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 7.519853999,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 3.83e-05,
+          "native_openings": 1,
+          "packed_eo_seconds": 1.362072485,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 4.202685475,
+          "pcs_open_seconds": 6.123756,
+          "pcs_projection_seconds": 1.285667781,
+          "pcs_reconstruction_seconds": 0.590935037,
+          "pcs_sumcheck_seconds": 0.031447502,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "ebb30fc75e60b36df34fd13b6f2263030bad48b65c3cce4cddbea675a361accc",
+        "proof_bytes": 4695609,
+        "prover_seconds": 9.864052199,
+        "prover_threads": 6,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 0.756060573,
+        "statement_blake3": "7624455c20fc1ba3989f27c1fff24674e22da4b13b5ea486afda82c358b6f766",
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0002907,
+          "native_openings": 1,
+          "pcs_seconds": 0.085859335
+        },
+        "verifier_seconds": 0.111006646,
+        "verifier_setup_seconds": 0.925882883,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "8d986c0f650166449e88b05790c706913d46245be23c14f3dcfe9cae52c327a8",
+      "peak_rss_kib": 672352,
+      "exit_status": 0
+    },
+    "new8": {
+      "command": "/tmp/pc-native-parcomm-1216/new8/release/examples/interleaved_regression 29 7 6 recompute 15 66 prefix",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "recompute",
+        "chunk_log": 15,
+        "commit_seconds": 1.223991706,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 4.513681811,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 3.8e-05,
+          "native_openings": 1,
+          "packed_eo_seconds": 0.831782872,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 2.6124979059999998,
+          "pcs_open_seconds": 3.647057163,
+          "pcs_projection_seconds": 0.490833231,
+          "pcs_reconstruction_seconds": 0.489881431,
+          "pcs_sumcheck_seconds": 0.042914702,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "ebb30fc75e60b36df34fd13b6f2263030bad48b65c3cce4cddbea675a361accc",
+        "proof_bytes": 4695609,
+        "prover_seconds": 5.737673516999999,
+        "prover_threads": 6,
+        "retained_digest_bytes": null,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 0.748092809,
+        "statement_blake3": "7624455c20fc1ba3989f27c1fff24674e22da4b13b5ea486afda82c358b6f766",
+        "tree_cache_mib": null,
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0004304,
+          "native_openings": 1,
+          "pcs_seconds": 0.104269929
+        },
+        "verifier_seconds": 0.133189909,
+        "verifier_setup_seconds": 0.979382432,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "f127f2768ffb0300c7581547ed37894f7f303dc7d63dc604152d758253228cf1",
+      "peak_rss_kib": 595140,
+      "exit_status": 0
+    },
+    "cap8": {
+      "command": "/tmp/pc-native-parcomm-1216/new8/release/examples/interleaved_regression 29 7 6 cached 15 66 prefix 4",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "cached",
+        "chunk_log": 15,
+        "commit_seconds": 1.166084804,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 4.278362244,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 3.81e-05,
+          "native_openings": 1,
+          "packed_eo_seconds": 0.80672505,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 2.385443501,
+          "pcs_open_seconds": 3.4389212909999998,
+          "pcs_projection_seconds": 0.49841946,
+          "pcs_reconstruction_seconds": 0.499202659,
+          "pcs_sumcheck_seconds": 0.04485887,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "ebb30fc75e60b36df34fd13b6f2263030bad48b65c3cce4cddbea675a361accc",
+        "proof_bytes": 4695609,
+        "prover_seconds": 5.444447048000001,
+        "prover_threads": 6,
+        "retained_digest_bytes": 4194272,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 0.783471266,
+        "statement_blake3": "7624455c20fc1ba3989f27c1fff24674e22da4b13b5ea486afda82c358b6f766",
+        "tree_cache_mib": 4,
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0002264,
+          "native_openings": 1,
+          "pcs_seconds": 0.081786206
+        },
+        "verifier_seconds": 0.097135207,
+        "verifier_setup_seconds": 0.895956466,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "7202aaa18ebceca9fe6d113e506ecd1b6aeeb3fe0e506b27efd4a2d4c798426d",
+      "peak_rss_kib": 595112,
+      "exit_status": 0
+    },
+    "cap16": {
+      "command": "/tmp/pc-native-parcomm-1216/new16/release/examples/interleaved_regression 29 7 6 cached 15 66 prefix 4",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "cached",
+        "chunk_log": 15,
+        "commit_seconds": 2.56502769,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 4.634855729,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 2.33e-05,
+          "eo": {
+            "binary_eo_seconds": 0.046674603,
+            "consistency_check_seconds": 1.13e-05,
+            "folded_tbv_seconds": 4.6e-06,
+            "packed_witness_seconds": 0.477690535,
+            "tbv_cross_terms_seconds": 0.111378208
+          },
+          "native_openings": 1,
+          "packed_eo_seconds": 0.639777447,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 3.135292244,
+          "pcs_open_seconds": 3.941575781,
+          "pcs_projection_seconds": 0.403418029,
+          "pcs_reconstruction_seconds": 0.360358208,
+          "pcs_sumcheck_seconds": 0.0382879,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "19b160b1cf33ab55bc697e84d642bc28fc74d90fee5e47f411496804a240ae55",
+        "proof_bytes": 5197481,
+        "prover_seconds": 7.199883419,
+        "prover_threads": 6,
+        "retained_digest_bytes": 4194272,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 1.161536486,
+        "statement_blake3": "20656ce9e2ffa53902045535b9d1c90e3b48fc4d36308b8143a46a67b88b3368",
+        "tree_cache_mib": 4,
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0001202,
+          "native_openings": 1,
+          "pcs_seconds": 0.050115101
+        },
+        "verifier_seconds": 0.079157201,
+        "verifier_setup_seconds": 1.603143322,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "4846330bb5a180cd9d2e1cb0efe4d5085dea16b019968762a095217772013db9",
+      "peak_rss_kib": 1202876,
+      "exit_status": 0
+    },
+    "new16": {
+      "command": "/tmp/pc-native-parcomm-1216/new16/release/examples/interleaved_regression 29 7 6 recompute 15 66 prefix",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "recompute",
+        "chunk_log": 15,
+        "commit_seconds": 2.592218453,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 5.784046725,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 2.42e-05,
+          "eo": {
+            "binary_eo_seconds": 0.048100701,
+            "consistency_check_seconds": 1.09e-05,
+            "folded_tbv_seconds": 5.5e-06,
+            "packed_witness_seconds": 0.46487851,
+            "tbv_cross_terms_seconds": 0.123215403
+          },
+          "native_openings": 1,
+          "packed_eo_seconds": 0.640282714,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 4.226451691,
+          "pcs_open_seconds": 5.025535808,
+          "pcs_projection_seconds": 0.391269608,
+          "pcs_reconstruction_seconds": 0.361261708,
+          "pcs_sumcheck_seconds": 0.041745601,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "19b160b1cf33ab55bc697e84d642bc28fc74d90fee5e47f411496804a240ae55",
+        "proof_bytes": 5197481,
+        "prover_seconds": 8.376265178,
+        "prover_threads": 6,
+        "retained_digest_bytes": null,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 1.334619919,
+        "statement_blake3": "20656ce9e2ffa53902045535b9d1c90e3b48fc4d36308b8143a46a67b88b3368",
+        "tree_cache_mib": null,
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0001189,
+          "native_openings": 1,
+          "pcs_seconds": 0.040576201
+        },
+        "verifier_seconds": 0.070372902,
+        "verifier_setup_seconds": 1.878825559,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "8b9749f240234bc0388a1629a5779d32c5efee18bab71ba101a3ea71d349f4fe",
+      "peak_rss_kib": 1202964,
+      "exit_status": 0
+    },
+    "base16": {
+      "command": "/tmp/pc-native-parcomm-1216/base16/release/examples/interleaved_regression 29 7 6 recompute 15 66 prefix",
+      "measurement": {
+        "active_columns": 66,
+        "active_entries": 276824064,
+        "cache_mode": "recompute",
+        "chunk_log": 15,
+        "commit_seconds": 4.170162315,
+        "input_pattern": "splitmix64-index-v1",
+        "interleave_log": 7,
+        "log_n": 29,
+        "merged_switches": 2,
+        "opening_seconds": 9.634390962,
+        "packed_log": 6,
+        "prefix": true,
+        "profile": {
+          "conversion_seconds": 2.42e-05,
+          "eo": {
+            "binary_eo_seconds": 0.281799199,
+            "consistency_check_seconds": 0.0581312,
+            "folded_tbv_seconds": 0.1065395,
+            "packed_witness_seconds": 0.875000797,
+            "tbv_cross_terms_seconds": 0.1066774
+          },
+          "native_openings": 1,
+          "packed_eo_seconds": 1.440201896,
+          "pcs_decide_seconds": 0.0,
+          "pcs_native_opening_seconds": 5.58614297,
+          "pcs_open_seconds": 8.149405664,
+          "pcs_projection_seconds": 1.8391300959999999,
+          "pcs_reconstruction_seconds": 0.681795898,
+          "pcs_sumcheck_seconds": 0.0386132,
+          "terminal_batch_binding_seconds": 0.0,
+          "terminal_batch_folding_seconds": 0.0
+        },
+        "proof_blake3": "19b160b1cf33ab55bc697e84d642bc28fc74d90fee5e47f411496804a240ae55",
+        "proof_bytes": 5197481,
+        "prover_seconds": 13.804553277,
+        "prover_threads": 6,
+        "roots": 1,
+        "scope": "synthetic native ParComm only, excludes outer proof and model inference",
+        "setup_seconds": 1.234249339,
+        "statement_blake3": "20656ce9e2ffa53902045535b9d1c90e3b48fc4d36308b8143a46a67b88b3368",
+        "verification": {
+          "authenticated_roots": 1,
+          "conversion_eo_seconds": 0.0001195,
+          "native_openings": 1,
+          "pcs_seconds": 0.035678402
+        },
+        "verifier_seconds": 0.063287903,
+        "verifier_setup_seconds": 1.384302153,
+        "verifier_threads": 1
+      },
+      "raw_json_sha256": "d71161ce1f5346a229b4c8dce8f98813be4cd8a2a3f2ad31bcfe074afe23eb02",
+      "peak_rss_kib": 1355240,
+      "exit_status": 0
+    }
+  },
+  "rust_tests": {
+    "8f": {
+      "passed": 22,
+      "failed": 0,
+      "ignored": 0
+    },
+    "8v": {
+      "passed": 66,
+      "failed": 0,
+      "ignored": 1
+    },
+    "16f": {
+      "passed": 28,
+      "failed": 0,
+      "ignored": 0
+    },
+    "16v": {
+      "passed": 74,
+      "failed": 0,
+      "ignored": 1
+    }
+  },
+  "v10_smoke": [
+    "f65521-ext8 parcomm-single-packed-v10 verified 736480",
+    "koalabear-ext4 parcomm-single-packed-v10 verified 737600"
+  ]
+}

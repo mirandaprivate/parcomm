@@ -309,7 +309,7 @@ pub(crate) fn constrain_opening_with_switch<B: ShortBaseField<Extension = B>>(
         transcript.public_bytes(
             builder,
             b"single-switch-domain",
-            b"parcomm/qafold/one-switch/blake2s/v1",
+            b"parcomm/qafold/one-switch/blake3/v1",
         );
         transcript.public_bytes(builder, b"single-switch-setup", setup_digest);
     }

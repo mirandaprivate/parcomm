@@ -1,0 +1,471 @@
+diff --git a/src/binding.rs b/src/binding.rs
+index 7dabaf6..99d2501 100755
+--- a/src/binding.rs
++++ b/src/binding.rs
+@@ -9,6 +9,13 @@ use binius_core::Word;
+ use binius_field::{Field, FieldOps, Ghash128b as F, arch::OptimalPackedB128 as Packed};
+ use binius_math::FieldBuffer;
+ 
++/// One bit plane occupies a word per M4 instance and spans a pair of instances.
++pub(crate) const SUM_LANES: usize = u64::BITS as usize;
++
++pub(crate) fn padded_rows(rows: usize, lanes: usize) -> usize {
++    rows.next_power_of_two().max(2 * lanes)
++}
++
+ /// Dimensions before padding. Each operation contributes one word per column.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+ pub struct Group {
+@@ -23,6 +30,7 @@ pub(crate) struct Batches {
+     pub projected: bool,
+     groups: [Group; 2],
+     pub sums: Option<Group>,
++    pub packed_sums: bool,
+     pub dots: Option<Group>,
+     hash_rows: usize,
+     product_rows: usize,
+@@ -36,6 +44,7 @@ impl Batches {
+             projected: false,
+             groups,
+             sums: None,
++            packed_sums: false,
+             dots: None,
+             hash_rows: groups[0].count.max(2).next_power_of_two(),
+             product_rows: groups[1].count.max(2).next_power_of_two(),
+@@ -57,6 +66,14 @@ impl Batches {
+         Ok(self)
+     }
+ 
++    pub fn lanes(self, which: usize) -> usize {
++        if which == 2 && self.packed_sums {
++            SUM_LANES
++        } else {
++            1
++        }
++    }
++
+     pub fn hashes(self) -> usize {
+         self.groups[0].count.div_ceil(self.hash_rows)
+     }
+@@ -173,7 +190,9 @@ impl Layout {
+     pub fn instances(self, index: usize) -> usize {
+         match self {
+             Self::Collection(batches) if index != 0 => {
+-                batches.range(index).2.next_power_of_two().ilog2() as usize
++                let (which, _, rows) = batches.range(index);
++                let lanes = batches.lanes(which);
++                (padded_rows(rows, lanes) / lanes).ilog2() as usize
+             }
+             _ => {
+                 assert_eq!(index, 0);
+@@ -258,6 +277,15 @@ impl Statement<'_> {
+                     words.push(Word(u64::from_le_bytes(*b"QAPROD01")));
+                     words.push(Word(batches.product_rows as u64));
+                 }
++                if batches.packed_sums {
++                    ensure!(
++                        cfg!(feature = "outer-packed-sums")
++                            && batches.projected
++                            && batches.sums.is_some(),
++                        "invalid packed addition layout"
++                    );
++                    words.push(Word(u64::from_le_bytes(*b"QASUM128")));
++                }
+                 if let Some(sums) = batches.sums {
+                     ensure!(
+                         sums.count > 0 && sums.columns == 3,
+diff --git a/src/collection.rs b/src/collection.rs
+index 9b92480..55daf8e 100755
+--- a/src/collection.rs
++++ b/src/collection.rs
+@@ -3,6 +3,8 @@
+ use crate::packed_projection::PackedProjection;
+ #[path = "hash_paired.rs"]
+ mod hash_paired;
++#[path = "packed_sums.rs"]
++mod packed_sums;
+ use crate::{
+     binding::{Batches, Group},
+     control_shards::{self, Gather, Shard},
+@@ -171,6 +173,9 @@ impl Operation {
+     }
+ 
+     fn sums_mode(count: usize, modulus: u64, projected: bool) -> Result<Self> {
++        if projected && cfg!(feature = "outer-packed-sums") {
++            return Self::packed_sums(count, modulus);
++        }
+         let builder = CircuitBuilder::new();
+         let field = PrimeField::new(&builder, modulus);
+         let raw: Vec<_> = (0..3).map(|_| builder.add_inout()).collect();
+@@ -208,6 +213,28 @@ impl Operation {
+         );
+         // Padding consists of valid repeated operations. Only active pairs
+         // get nonzero weights in the joint projection.
++        if self.ports.len() != self.group.columns {
++            // Physical port j holds a contiguous stripe of one logical
++            // column. Its low/high M4 words always come from the same pair.
++            let lanes = crate::binding::SUM_LANES;
++            ensure!(
++                self.group.columns == 3 && self.ports.len() == 3 * lanes,
++                "invalid packed sum ports"
++            );
++            let instances = crate::binding::padded_rows(rows, lanes) / lanes;
++            return Ok(self.circuit.populate_batch_parallel(
++                &GlobalAllocator,
++                instances.ilog2() as usize,
++                |instance, filler| {
++                    for (port, &wire) in self.ports.iter().enumerate() {
++                        let row = (port % lanes) * instances + instance;
++                        // Fill unused pairs with the last valid masked pair.
++                        let local = if row < rows { row } else { rows - 2 + instance % 2 };
++                        filler[wire] = read((port / lanes) * stride + start + local);
++                    }
++                },
++            )?);
++        }
+         let count = rows.next_power_of_two();
+         let log = count.ilog2() as usize;
+         if binius_m4_prover::m4_cpu_level() < 3 {
+@@ -426,6 +453,7 @@ impl Collection {
+             ensure!(schedule.is_sparse(), "addition table needs sparse routing");
+             let op = Operation::sums_mode(schedule.additions, expected.0, projected)?;
+             batches.sums = Some(op.group);
++            batches.packed_sums = projected && cfg!(feature = "outer-packed-sums");
+             if let Some(log) = sum_log {
+                 batches = batches.with_sum_log(log)?;
+             }
+diff --git a/src/collection_projection.rs b/src/collection_projection.rs
+index 7aa81f8..057dfd3 100755
+--- a/src/collection_projection.rs
++++ b/src/collection_projection.rs
+@@ -58,7 +58,9 @@ fn block(batches: Batches, index: usize, log_len: usize) -> Block {
+         pairs: rows / 2,
+         // Each column advances over the complete original operation group.
+         column_step: group.count.div_ceil(2),
+-        log_stride: rows.next_power_of_two().ilog2() as usize - 1,
++        // Each sum column still holds consecutive pairs. A short batch now
++        // spans at least one full 128-lane block, with zero-weight slack.
++        log_stride: crate::binding::padded_rows(rows, batches.lanes(which)).ilog2() as usize - 1,
+     }
+ }
+ 
+diff --git a/src/collection_splice.rs b/src/collection_splice.rs
+index 5260119..d48b003 100755
+--- a/src/collection_splice.rs
++++ b/src/collection_splice.rs
+@@ -309,6 +309,7 @@ fn check_joint_splices(case: SpliceCase) -> Result<()> {
+     ];
+     let mut batches = Batches::limited(ops.each_ref().map(|op| op.group), 1)?.with_hash_log(1)?;
+     batches.sums = Some(sums.group);
++    batches.packed_sums = paired && cfg!(feature = "outer-packed-sums");
+     batches = batches.with_sum_log(1)?;
+     if let Some(op) = &dot_op {
+         systems.push(op.circuit.constraint_system());
+@@ -341,7 +342,16 @@ fn check_joint_splices(case: SpliceCase) -> Result<()> {
+     }
+     let verifier = Verifier::with_gather(&systems, batches, &shards, &gather)?;
+     let prover = Prover::new(&verifier);
+-    let attacks: &[&str] = if paired {
++    let attacks: &[&str] = if batches.packed_sums {
++        &[
++            "none",
++            "replace mask",
++            "break chain",
++            "swap product",
++            "replace sum",
++            "replace sum mask",
++        ]
++    } else if paired {
+         &["none", "replace mask", "break chain", "swap product"]
+     } else if projected {
+         &["none", "replace mask", "break chain"]
+@@ -415,6 +425,10 @@ fn check_joint_splices(case: SpliceCase) -> Result<()> {
+             tables.swap(first, first + 1);
+         }
+         let mut last = additions;
++        if attack == "replace sum mask" {
++            // The sum relation ignores this bit. The projection must bind it.
++            last[11].0 ^= 1 << 63;
++        }
+         if attack == "replace sum" {
+             // Another locally valid subtraction 9 - 6 = 3.
+             last[2..4].fill(Word(3));
+diff --git a/src/packed_sums.rs b/src/packed_sums.rs
+new file mode 100644
+index 0000000..8413223
+--- /dev/null
++++ b/src/packed_sums.rs
+@@ -0,0 +1,257 @@
++//! One M4 instance checks 64 independent modular sums. In wire-major order
++//! two adjacent instances form a single 128-bit column for each bit plane.
++//! The raw inouts remain on the same committed trace as the arithmetic.
++use super::*;
++use crate::binding::SUM_LANES;
++
++// Transpose 64 words into bit planes. Every exchange is constrained.
++fn planes(b: &CircuitBuilder, raw: &[Wire], width: usize, shift: usize) -> Vec<Wire> {
++    assert_eq!(raw.len(), SUM_LANES);
++    let bits = width.next_power_of_two();
++    // SAR(x,s) XOR SHR(x,s) is the sign bit repeated in the top s
++    // positions. Cancel exactly those positions above the shifted payload,
++    // including the projection mask itself. Bits width..62 must be zero.
++    let k = width as u32;
++    for &word in raw {
++        let overflow = b.bxor_multi(&[b.sar(word, k), b.sar(word, k + 1), b.shr(word, k + 1)]);
++        b.assert_zero("sum payload width", overflow);
++    }
++    // Only the first word needs an explicit mask. Every nonzero shift
++    // discards bit 63, and the width checks prevent payload overlap.
++    let mut v = Vec::with_capacity(bits);
++    for i in 0..bits {
++        let mut word = b.bxor_multi(&[raw[i], b.sar(raw[i], 1), b.shr(raw[i], 1)]);
++        for j in (bits..SUM_LANES).step_by(bits) {
++            word = b.bxor(word, b.shl(raw[i + j], j as u32));
++        }
++        v.push(word);
++    }
++    for level in (0..bits.ilog2()).rev() {
++        let step = 1usize << level;
++        let s = step as u32;
++        let mask = b.add_constant_64(u64::MAX / ((1u64 << s) + 1));
++        for block in v.chunks_exact_mut(2 * step) {
++            let (left, right) = block.split_at_mut(step);
++            for (x, y) in left.iter_mut().zip(right) {
++                let delta = b.band(b.bxor(b.shr(*x, s), *y), mask);
++                *x = b.bxor(*x, b.shl(delta, s));
++                *y = b.bxor(*y, delta);
++            }
++        }
++    }
++    v.truncate(width);
++    // Materialize every plane on the same hidden trace as its raw ports.
++    for &plane in &v {
++        b.force_commit(plane);
++    }
++    // Both primes have p = 2^width - 2^shift + 1. An integer of this
++    // width is >= p iff its high bits are all set and its low part is nonzero.
++    let low = v[..shift]
++        .iter()
++        .copied()
++        .reduce(|x, y| b.bor(x, y))
++        .unwrap();
++    let high = v[shift..]
++        .iter()
++        .copied()
++        .reduce(|x, y| b.band(x, y))
++        .unwrap();
++    b.assert_zero("canonical packed sum residue", b.band(low, high));
++    v
++}
++
++fn carry(b: &CircuitBuilder, x: Wire, y: Wire, c: Wire) -> Wire {
++    b.bxor(c, b.band(b.bxor(x, c), b.bxor(y, c)))
++}
++
++impl Operation {
++    pub(super) fn packed_sums(count: usize, modulus: u64) -> Result<Self> {
++        let (width, shift) = match modulus {
++            F65521 => (16, 4),
++            KOALA_BEAR => (31, 24),
++            _ => anyhow::bail!("unsupported packed sum modulus"),
++        };
++        let b = CircuitBuilder::new();
++        let raw: Vec<_> = (0..3 * SUM_LANES).map(|_| b.add_inout()).collect();
++        let [x, y, z] = std::array::from_fn(|i| {
++            planes(&b, &raw[i * SUM_LANES..(i + 1) * SUM_LANES], width, shift)
++        });
++
++        // For canonical inputs x+y=z+q*p with q a bit. Since p is odd,
++        // parity determines q. Check every remaining bit and the overflow.
++        let q = b.bxor_multi(&[x[0], y[0], z[0]]);
++        let zero = b.add_constant_64(0);
++        let (mut left, mut right) = (zero, zero);
++        for i in 0..width {
++            let term = if (modulus >> i) & 1 != 0 { q } else { zero };
++            if i != 0 {
++                b.assert_zero(
++                    "packed modular sum",
++                    b.bxor_multi(&[x[i], y[i], left, z[i], term, right]),
++                );
++            }
++            left = carry(&b, x[i], y[i], left);
++            right = carry(&b, z[i], term, right);
++        }
++        b.assert_eq("packed modular sum overflow", left, right);
++        let mut op = Self::new(b, raw, count)?;
++        // The gather and the projection describe three logical columns.
++        op.group.columns = 3;
++        Ok(op)
++    }
++}
++
++#[cfg(all(test, feature = "outer-packed-sums"))]
++mod tests {
++    use super::*;
++    use crate::binding::{Layout, Statement};
++    use binius_field::{Field, Ghash128b as F};
++
++    fn fixture(n: usize, p: u64) -> Vec<Word> {
++        let mut v = vec![Word(0); 3 * n];
++        for i in 0..n {
++            let (x, y) = match i {
++                0 => (0, 0),
++                1 => (p - 1, 1),
++                2 => (p - 1, p - 1),
++                3 => (0, p - 1),
++                _ => ((i as u64 * 845_291_407) % p, (i as u64 * 392_817_345) % p),
++            };
++            for (col, value) in [x, y, (x + y) % p].into_iter().enumerate() {
++                let pad = ((i & 1) & ((i >> 1) ^ col)) as u64;
++                v[col * n + i] = Word(value | (pad << 63));
++            }
++        }
++        v
++    }
++
++    #[test]
++    fn checks_all_128_lanes_and_overflow() -> Result<()> {
++        for (p, width) in [(F65521, 16), (KOALA_BEAR, 31)] {
++            let op = Operation::sums_mode(128, p, true)?;
++            let cs = op.circuit.constraint_system();
++            assert_eq!(cs.n_inout, 192);
++            assert_eq!(cs.n_imul_constraints(), 0);
++            let check = |ports: &[Word]| -> Result<()> {
++                let table = op.populate(ports)?;
++                assert_eq!(table.n_instances(), 2);
++                for instance in 0..2 {
++                    cs.verify(&table.instance_value_vec(instance, &cs.constants))?;
++                }
++                Ok(())
++            };
++            let valid = fixture(128, p);
++            check(&valid)?;
++            for lane in 0..128 {
++                let mut bad = valid.clone();
++                bad[256 + lane].0 ^= 1 << (lane % width);
++                assert!(check(&bad).is_err(), "accepted corrupt lane {lane}");
++            }
++            for special in [
++                [p, 0, 0],
++                [0, p, 0],
++                [p - 1, 1, p],
++                [1 << (width - 1), 1 << (width - 1), 0],
++                [1 << width, 0, 0],
++                [0, 1 << 62, 0],
++                [0, 0, 1 << 62],
++            ] {
++                let mut bad = valid.clone();
++                for (col, value) in special.into_iter().enumerate() {
++                    bad[128 * col] = Word(value);
++                }
++                assert!(check(&bad).is_err(), "accepted {special:?}");
++            }
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn committed_bit_planes_equal_the_raw_transpose() -> Result<()> {
++        for (p, width, shift) in [(F65521, 16, 4), (KOALA_BEAR, 31, 24)] {
++            let b = CircuitBuilder::new();
++            let raw: Vec<_> = (0..64).map(|_| b.add_inout()).collect();
++            let wires = planes(&b, &raw, width, shift);
++            let op = Operation::new(b, raw, 2)?;
++            let ports = fixture(128, p);
++            let table = op.populate(&ports[..128])?;
++            let cs = op.circuit.constraint_system();
++            for instance in 0..2 {
++                let mut values = table.instance_value_vec(instance, &cs.constants);
++                cs.verify(&values)?;
++                for (bit, &wire) in wires.iter().enumerate() {
++                    let index = op.circuit.witness_index(wire);
++                    let expected = (0..64).fold(0u64, |acc, i| {
++                        acc | (((ports[2 * i + instance].0 >> bit) & 1) << i)
++                    });
++                    assert_eq!(values[index], Word(expected));
++                    values[index].0 ^= 1 << 63;
++                    assert!(cs.verify(&values).is_err());
++                    values[index].0 ^= 1 << 63;
++                }
++            }
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn preserves_original_projection_and_zero_weights_on_tails() -> Result<()> {
++        let x = F::new(173);
++        let challenges = [x, F::ZERO, F::ZERO];
++        let groups = [Group {
++            count: 2,
++            columns: 1,
++        }; 2];
++        for n in [1usize, 3, 127, 128, 129, 255, 257, 385, 514] {
++            let op = Operation::sums_mode(n, F65521, true)?;
++            let stride = n.next_multiple_of(2);
++            let ports = fixture(stride, F65521);
++            let mut batches = Batches::full(groups).with_sum_log(8)?;
++            batches.sums = Some(op.group);
++            batches.projected = true;
++            let statement = Statement::Collection(&[Word(0); 8]);
++            let original = statement.words(Layout::Collection(batches))?;
++            batches.packed_sums = true;
++            let layout = Layout::Collection(batches);
++            assert_ne!(original, statement.words(layout)?);
++            for slot in 3..=batches.tables() {
++                let (_, start, rows) = batches.range(slot);
++                let table = op.populate_range(start, rows, |i| ports[i])?;
++                let instances = table.n_instances();
++                assert_eq!(instances, 1 << layout.instances(slot));
++                let cs = op.circuit.constraint_system();
++                let log_len = layout.instances(slot) + 7;
++                let weights = layout.weights(slot, log_len, challenges);
++                for instance in 0..instances {
++                    let values = table.instance_value_vec(instance, &cs.constants);
++                    cs.verify(&values)?;
++                    for (port, &word) in values.inout().iter().enumerate() {
++                        let col = port / 64;
++                        let row = (port % 64) * instances + instance;
++                        let weight = weights.get((port * instances + instance) / 2);
++                        if row < rows {
++                            let index = col * stride + start + row;
++                            assert_eq!(word, ports[index]);
++                            assert_eq!(
++                                weight,
++                                x.pow([(dispatch::AUX_PAIRS + 2 + index / 2) as u64])
++                            );
++                        } else {
++                            assert_eq!(weight, F::ZERO);
++                        }
++                    }
++                }
++                let point: Vec<_> = (0..log_len).map(|i| F::new(71 + 31 * i as u128)).collect();
++                let mut dense: Vec<_> = weights.iter_scalars().collect();
++                for &coord in &point {
++                    dense = dense
++                        .chunks_exact(2)
++                        .map(|v| v[0] + coord * (v[1] - v[0]))
++                        .collect();
++                }
++                assert_eq!(dense, [layout.evaluate(slot, &challenges, &point)]);
++            }
++        }
++        Ok(())
++    }
++}
+diff --git a/src/zk_iop.rs b/src/zk_iop.rs
+index 49cea00..ec5cb98 100755
+--- a/src/zk_iop.rs
++++ b/src/zk_iop.rs
+@@ -242,9 +242,9 @@ impl Verifier {
+             systems.len() == 1 + batches.groups().count(),
+             "wrong operation systems"
+         );
+-        for (g, cs) in batches.groups().zip(&systems[1..]) {
++        for (which, (g, cs)) in batches.groups().zip(&systems[1..]).enumerate() {
+             ensure!(
+-                g.columns == cs.n_inout && g.columns > 0 && g.count > 0,
++                g.columns * batches.lanes(which) == cs.n_inout && g.columns > 0 && g.count > 0,
+                 "wrong port count"
+             );
+             prefix += g.columns * g.count.next_multiple_of(2);

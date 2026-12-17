@@ -1,0 +1,252 @@
+--- a/binius/crates/iop-prover/src/fri/fold.rs
++++ b/binius/crates/iop-prover/src/fri/fold.rs
+@@ -437,6 +437,32 @@
+ 	}
+ }
+ 
++/// Lift an accumulated folded word in place. The upper half of the source
++/// writes only above that source; recurse on the lower half. The first
++/// entry can be broadcast last. Each destination is written once.
++fn lift_accumulator<F: Field>(values: &mut Vec<F>, len: usize) {
++	let old = values.len();
++	if old == len {
++		return;
++	}
++	assert!(old.is_power_of_two() && len.is_power_of_two() && old < len);
++	let copies = len / old;
++	values.resize(len, F::ZERO);
++	let mut end = old;
++	while end > 1 && end * copies >= 8192 {
++		let start = end / 2;
++		let (src, dst) = values[..end * copies].split_at_mut(start * copies);
++		dst.par_chunks_mut(copies)
++			.zip(src[start..end].par_iter())
++			.for_each(|(chunk, &value)| chunk.fill(value));
++		end = start;
++	}
++	for i in (0..end).rev() {
++		let value = values[i];
++		values[i * copies..(i + 1) * copies].fill(value);
++	}
++}
++
+ /// Folds and commits a batch of interleaved codewords that share a folded length.
+ ///
+ /// Each [`ProxTestFolder`] is committed separately and folds (by the same challenges) to a codeword
+@@ -505,16 +531,18 @@
+ 		let later_challenges = &challenges[max_early + log_n_oracles..];
+ 		let outer_tensor = eq_ind_partial_eval::<F>(outer_challenges);
+ 
+-		// The combined codeword is the largest buffer of the fold phase.
+-		// It starts uninitialized, and the first oracle writes it rather than adding into it.
+-		// Adding to zero is a copy, so a zeroed buffer would cost a fill of the whole buffer.
+-		// It would also cost a read of everything that fill had just written.
++		// Addition commutes with replication. Accumulate smaller oracles at
++		// their own length and lift the partial sum only when the length grows.
++		// The original indices fix both the transcript weights and query order.
+ 		let code_len = 1 << self.log_code_len;
+ 		let mut values = Vec::<F>::with_capacity(code_len);
+-		let mut oracles = Vec::with_capacity(self.folders.len());
+-
+-		for (index, (folder, &scalar)) in iter::zip(self.folders, outer_tensor.as_ref()).enumerate()
+-		{
++		let mut folders: Vec<_> = self.folders.into_iter().enumerate().collect();
++		let mut oracles = Vec::with_capacity(folders.len());
++		folders.sort_unstable_by_key(|(_, folder)| folder.log_folded_len());
++		for (index, folder) in folders {
++			let scalar = outer_tensor.as_ref()[index];
++			let len = 1usize << folder.log_folded_len();
++			assert_eq!(folder.log_folded_len() + folder.log_lift, self.log_code_len);
+ 			let ProxTestFolder {
+ 				log_early_batch_size,
+ 				log_later_batch_size,
+@@ -545,46 +573,24 @@
+ 				}
+ 			}
+ 
+-			// Fold each `2^log_batch_size`-element interleaved chunk into a single scaled value via
+-			// an inner product with the (pre-scaled) tensor, landing it directly in the folded
+-			// entry's `2^log_lift` contiguous copies in the combined codeword (the Reed-Solomon
+-			// codeword duplication identity: `combined[j] += folded[j >> log_lift]`).
+-			// No temporary buffer; `1 << log_lift` is `1` when there is no lifting.
+-			if index == 0 {
+-				values.spare_capacity_mut()[..code_len]
+-					.par_chunks_mut(1 << log_lift)
+-					.zip(codeword.par_chunks(log_batch_size))
+-					.for_each(|(copies, chunk)| {
+-						let value = inner_product_buffers(&chunk, &tensor);
+-						for acc in copies {
+-							acc.write(value);
+-						}
+-					});
+-				// Pairing two chunk iterators stops at the shorter one.
+-				// So every slot is written only when the two sides hold equally many chunks.
+-				debug_assert_eq!(
+-					code_len >> log_lift,
+-					1 << (codeword.log_len() - log_batch_size),
+-					"the folded codeword must hold one entry per lifted output chunk"
+-				);
+-				// SAFETY: the chunks partition the slots, and each writes all of its own.
+-				// The counts above are equal, so the loop wrote every one of them.
+-				unsafe { values.set_len(code_len) };
++			let folded = codeword
++				.par_chunks(log_batch_size)
++				.map(|chunk| inner_product_buffers(&chunk, &tensor));
++			if values.is_empty() {
++				folded.collect_into_vec(&mut values);
+ 			} else {
++				lift_accumulator(&mut values, len);
+ 				values
+-					.par_chunks_mut(1 << log_lift)
+-					.zip(codeword.par_chunks(log_batch_size))
+-					.for_each(|(copies, chunk)| {
+-						let value = inner_product_buffers(&chunk, &tensor);
+-						for acc in copies {
+-							*acc += value;
+-						}
+-					});
++					.par_iter_mut()
++					.zip(folded)
++					.for_each(|(dst, value)| *dst += value);
+ 			}
+-
+-			oracles.push(BrakedownOracleProver::new(codeword, commitment, log_lift));
++			oracles.push((index, BrakedownOracleProver::new(codeword, commitment, log_lift)));
+ 		}
+-
++		// Some schedules lift even the largest input.
++		lift_accumulator(&mut values, code_len);
++		oracles.sort_unstable_by_key(|(index, _)| *index);
++		let oracles = oracles.into_iter().map(|(_, oracle)| oracle).collect();
+ 		let combined_codeword = FieldBuffer::new(self.log_code_len, values);
+ 		(combined_codeword, BatchBrakedownOracleProver::new(oracles))
+ 	}
+--- a/binius/crates/iop-prover/src/basefold/index_rounds.rs
++++ b/binius/crates/iop-prover/src/basefold/index_rounds.rs
+@@ -24,6 +24,8 @@
+ //! has the larger `w`, so the merge is again a node of the same form with `n` and `w` of the larger
+ //! one, and it is written in place over the larger node's buffers.
+ 
++use std::borrow::Cow;
++
+ use binius_alloc::Allocator;
+ use binius_field::{Field, PackedField};
+ use binius_ip::sumcheck::RoundCoeffs;
+@@ -75,25 +77,23 @@
+ 	assert!(nodes.len().is_power_of_two());
+ 	while nodes.len() > 1 {
+ 		// Round polynomial: the sum over pairs of the pair's two sampled evaluations.
+-		let mut y_1 = F::ZERO;
+-		let mut y_inf = F::ZERO;
+-		for pair in nodes.chunks(2) {
+-			let (pair_1, pair_inf) = match (&pair[0], &pair[1]) {
++		// Work on disjoint pairs. Only the two field sums cross workers.
++		let (y_1, y_inf) = nodes
++			.par_chunks_mut(2)
++			.map(|pair| match (&pair[0], &pair[1]) {
+ 				(Some(lo), Some(hi)) => cross_terms(lo, hi),
+ 				(Some(lo), None) => (F::ZERO, inner_product(lo)),
+ 				(None, None) => (F::ZERO, F::ZERO),
+ 				(None, Some(_)) => unreachable!("absent oracles trail the present ones"),
+-			};
+-			y_1 += pair_1;
+-			y_inf += pair_inf;
+-		}
++			})
++			.reduce(|| (F::ZERO, F::ZERO), |(x, y), (u, v)| (x + u, y + v));
+ 
+ 		let coeffs = RoundEvals::<F, 2>([y_1, y_inf]).interpolate(claim);
+ 		let challenge = round(&coeffs);
+ 		claim = coeffs.evaluate(&challenge);
+ 
+ 		nodes = nodes
+-			.chunks_mut(2)
++			.par_chunks_mut(2)
+ 			.map(|pair| match (pair[0].take(), pair[1].take()) {
+ 				(Some(lo), Some(hi)) => Some(fold_pair(lo, hi, challenge)),
+ 				(Some(mut lo), None) => {
+@@ -164,11 +164,11 @@
+ /// The small node's message lifted to a single block of the repeat, as words.
+ ///
+ /// A node narrower than one packed word gets a single word, zero past its length.
+-fn words_of<P: PackedField>(buffer: &FieldBuffer<P, impl std::ops::Deref<Target = [P]>>) -> Vec<P> {
++fn words_of<P: PackedField>(buffer: &FieldBuffer<P, impl std::ops::Deref<Target = [P]>>) -> Cow<'_, [P]> {
+ 	if buffer.log_len() >= P::LOG_WIDTH {
+-		buffer.as_ref()[..1 << (buffer.log_len() - P::LOG_WIDTH)].to_vec()
++		Cow::Borrowed(&buffer.as_ref()[..1 << (buffer.log_len() - P::LOG_WIDTH)])
+ 	} else {
+-		vec![P::from_scalars(buffer.iter_scalars())]
++		Cow::Owned(vec![P::from_scalars(buffer.iter_scalars())])
+ 	}
+ }
+ 
+@@ -189,6 +189,21 @@
+ 	let (big_side, big, small) = split(lo, hi);
+ 	let shape = shape(big, small);
+ 
++	// Equal supports need only the high product and the product of sums.
++	// Rows narrower than a packed word retain the scalar padding logic below.
++	if shape.n_big == shape.n_small && shape.n_big >= P::LOG_WIDTH {
++		let (high, infinity) = lo.message.as_ref()
++			.par_iter()
++			.zip(lo.transparent.as_ref().par_iter())
++			.zip(hi.message.as_ref().par_iter().zip(hi.transparent.as_ref().par_iter()))
++			.with_min_task(WorkPerItem::FieldMuls)
++			.fold(|| (P::zero(), P::zero()), |(a, b), ((&g, &t), (&h, &u))| {
++				(a + h * u, b + (g + h) * (t + u))
++			})
++			.reduce(|| (P::zero(), P::zero()), |(a, b), (c, d)| (a + c, b + d));
++		return (high.iter().sum(), infinity.iter().sum());
++	}
++
+ 	let big_product = inner_product(big);
+ 	let small_product = inner_product(small);
+ 
+@@ -208,7 +223,7 @@
+ 			})
+ 			.sum::<F>();
+ 		// `Σ_x gL(x) tS↑(x)`: the prefix of `gL` against the small transparent.
+-		let cross_l_t_s = iter_sum::<P>(g_big.iter().zip(&t_small).map(|(&a, &b)| a * b));
++		let cross_l_t_s = iter_sum::<P>(g_big.iter().zip(t_small.iter()).map(|(&a, &b)| a * b));
+ 		(cross_s_t_l, cross_l_t_s)
+ 	} else {
+ 		// A period narrower than a packed word, so only tiny buffers: go scalar by scalar.
+@@ -263,7 +278,15 @@
+ 		let g_small = words_of(&small.message);
+ 		let t_small = words_of(&small.transparent);
+ 		let n_prefix = g_small.len();
+-		let (c_big, c_small) = (P::broadcast(c_big), P::broadcast(c_small));
++		let (c_big, challenge) = (P::broadcast(c_big), P::broadcast(alpha));
++		// Interpolate as lo + alpha * (lo + hi) on the shared prefix.
++		let merge = |large: P, short: P| {
++			let lo = match big_side {
++				Big::Lo => large,
++				Big::Hi => short,
++			};
++			lo + challenge * (large + short)
++		};
+ 
+ 		// Each period block of the message holds the small message in its low words.
+ 		big.message
+@@ -271,8 +294,8 @@
+ 			.par_chunks_mut(period)
+ 			.for_each(|block| {
+ 				let (prefix, rest) = block.split_at_mut(n_prefix);
+-				for (word, &small_word) in prefix.iter_mut().zip(&g_small) {
+-					*word = c_big * *word + c_small * small_word;
++				for (word, &small_word) in prefix.iter_mut().zip(g_small.iter()) {
++					*word = merge(*word, small_word);
+ 				}
+ 				for word in rest {
+ 					*word *= c_big;
+@@ -280,8 +303,8 @@
+ 			});
+ 		// The transparent holds it once, in the low words.
+ 		let (prefix, rest) = big.transparent.as_mut().split_at_mut(n_prefix);
+-		for (word, &small_word) in prefix.iter_mut().zip(&t_small) {
+-			*word = c_big * *word + c_small * small_word;
++		for (word, &small_word) in prefix.iter_mut().zip(t_small.iter()) {
++			*word = merge(*word, small_word);
+ 		}
+ 		rest.par_iter_mut()
+ 			.with_min_task(WorkPerItem::FieldMuls)

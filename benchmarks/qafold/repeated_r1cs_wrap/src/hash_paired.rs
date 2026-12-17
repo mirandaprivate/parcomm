@@ -1,4 +1,4 @@
-//! Two independent BLAKE2s compressions in each 64-bit circuit row.
+//! Two independent BLAKE3 compressions in each 64-bit circuit row.
 use super::*;
 
 impl Operation {
@@ -20,11 +20,12 @@ impl Operation {
         }
         let packed: [Wire; 35] =
             std::array::from_fn(|i| builder.bxor(ports[2 * i], builder.shl(ports[2 * i + 1], 32)));
-        let result = binius_circuits::blake2s::blake2s_compress_2x(
+        let result = binius_circuits::blake3::blake3_compress_2x(
             &builder,
             packed[..8].try_into().unwrap(),
             packed[8..24].try_into().unwrap(),
             packed[24],
+            builder.add_constant_64(0), // Both chunk counters fit u32.
             packed[25],
             packed[26],
         );
@@ -38,19 +39,18 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use binius_circuits::blake2s::ref_compress;
+    use binius_circuits::blake3::{ref_compress, CHUNK_END};
 
     fn compression(index: u32) -> Vec<Word> {
         let state = std::array::from_fn(|i| 0xfedc_ba98 ^ (index << 12) ^ i as u32);
         let message = std::array::from_fn(|i| 0x8123_4567 ^ (index << 16) ^ i as u32);
-        let low = 64 * (index + 1);
-        let high = 0x8000_0000 | index;
-        let last = if index < 2 { 0 } else { u32::MAX };
-        let output = ref_compress(state, message, low, high, last);
+        let counter = 0x8000_0000 | index;
+        let flags = if index < 2 { 0 } else { CHUNK_END };
+        let output = ref_compress(&state, &message, counter.into(), 64, flags);
         state
             .into_iter()
             .chain(message)
-            .chain([low, high, last])
+            .chain([counter, 64, flags])
             .chain(output)
             .map(|word| Word(u64::from(word)))
             .collect()

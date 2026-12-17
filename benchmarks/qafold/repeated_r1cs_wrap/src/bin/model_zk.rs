@@ -91,7 +91,7 @@ fn main() -> Result<()> {
                     "control_shards":wrapped.control_shards,
                     "opening_queries_and_rows":wrapped.rounds,
                     "decide_levels":wrapped.rounds.len()-1,
-                    "blake2s_compressions":hashes, "extension_products":products,
+                    "blake3_compressions":hashes, "extension_products":products,
                     "modular_sums":sums, "hash_batches":hash_batches,
                     "product_batches":product_batches, "sum_batches":sum_batches,
                     "dot_blocks":wrapped.dot_blocks, "dot_batches":wrapped.dot_batches,
@@ -408,7 +408,7 @@ fn prove_inner<F: ShortBaseField<Extension = F>>(
     let metrics = serde_json::json!({
         "zk": true, "verified": true, "proof_bytes": run.proof.len(),
         "control_shards":control_shards, "backend":statement.backend(),"opening_queries_and_rows":rounds,"decide_levels":rounds.len()-1,
-        "blake2s_compressions":hashes, "extension_products":products,
+        "blake3_compressions":hashes, "extension_products":products,
         "hash_batches":hash_batches, "product_batches":product_batches,
         "logical_port_words":logical_ports, "physical_port_words":physical_ports,
         "modular_sums":additions, "sum_batches":sum_batches,

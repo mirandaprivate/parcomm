@@ -9,6 +9,12 @@ path = "lib.rs"
 
 [features]
 test-projections = []
+packed-control-v8 = []
+
+[[test]]
+name = "packed_control_v8"
+path = "packed_control_tests.rs"
+required-features = ["packed-control-v8"]
 
 [dependencies]
 mikros-qafold = { path = "../../../../qafold/koalabear/vendor/qafold", default-features = false }
@@ -16,7 +22,6 @@ binius-circuits = { git = "https://github.com/binius-zk/binius64", rev = "487127
 binius-core = { git = "https://github.com/binius-zk/binius64", rev = "487127b4af96f5d0c0bf2c960fcd0c706ef13b11" }
 binius-frontend = { git = "https://github.com/binius-zk/binius64", rev = "487127b4af96f5d0c0bf2c960fcd0c706ef13b11" }
 anyhow = "1"
-blake2 = "0.10.6"
 hex = "0.4"
 rand08 = { package = "rand", version = "0.8" }
 serde = { version = "1", features = ["derive"] }

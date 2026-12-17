@@ -1,0 +1,499 @@
+--- a/binius/crates/core/src/constraint_system/mod.rs
++++ b/binius/crates/core/src/constraint_system/mod.rs
+@@ -3,6 +3,7 @@
+ //! Constraint system and related definitions.
+ 
+ mod constraint;
++pub mod implicit;
+ mod layout;
+ pub mod m4;
+ mod proof;
+--- a/binius/crates/core/src/constraint_system/value_vec.rs
++++ b/binius/crates/core/src/constraint_system/value_vec.rs
+@@ -198,6 +198,12 @@
+ 		&self.data[self.n_public_values..self.size()]
+ 	}
+ 
++	/// The private segment only, for direct block population.
++	pub fn non_public_mut(&mut self) -> &mut [Word] {
++		let end = self.size();
++		&mut self.data[self.n_public_values..end]
++	}
++
+ 	/// Returns the combined values vector.
+ 	pub fn combined_witness(&self) -> &[Word] {
+ 		&self.data[..self.size()]
+--- a/binius/crates/frontend/src/artifact/circuit.rs
++++ b/binius/crates/frontend/src/artifact/circuit.rs
+@@ -41,7 +41,7 @@
+ pub struct Circuit {
+ 	path_spec_tree: PathSpecTree,
+ 	gate_records: Vec<(PathSpec, GateBody)>,
+-	constraint_system: ConstraintSystem,
++	constraint_system: std::sync::Arc<ConstraintSystem>,
+ 	value_vec_layout: ValueVecLayout,
+ 	wire_mapping: SecondaryMap<Wire, ValueIndex>,
+ 	inout: Vec<Wire>,
+@@ -71,7 +71,7 @@
+ 		Self {
+ 			path_spec_tree,
+ 			gate_records,
+-			constraint_system,
++			constraint_system: std::sync::Arc::new(constraint_system),
+ 			value_vec_layout,
+ 			wire_mapping,
+ 			inout,
+@@ -220,7 +220,11 @@
+ 	}
+ 
+ 	/// Returns the constraint system for this circuit.
+-	pub const fn constraint_system(&self) -> &ConstraintSystem {
++	pub fn shared_constraints(&self) -> std::sync::Arc<ConstraintSystem> {
++		self.constraint_system.clone()
++	}
++
++	pub fn constraint_system(&self) -> &ConstraintSystem {
+ 		&self.constraint_system
+ 	}
+ 
+--- a/binius/crates/verifier/src/reduction.rs
++++ b/binius/crates/verifier/src/reduction.rs
+@@ -21,7 +21,7 @@
+ use std::{iter, slice};
+ 
+ use binius_core::{
+-	constraint_system::{ConstraintSystem, InoutSegment},
++	constraint_system::{ConstraintSystem, InoutSegment, implicit::RowCounts},
+ 	word::Word,
+ };
+ use binius_field::{ExtensionField, FieldOps, Rijndael8b as B8};
+@@ -68,7 +68,7 @@
+ /// Each operation's row-variable count, in `[zero, bitand, intmul, binmul]` order.
+ ///
+ /// An empty constraint array reads as zero variables.
+-fn log_rows(cs: &ConstraintSystem) -> [usize; 4] {
++fn log_rows(cs: &(impl RowCounts + ?Sized)) -> [usize; 4] {
+ 	[
+ 		cs.log_zero_constraints(),
+ 		cs.log_and_constraints(),
+@@ -81,7 +81,7 @@
+ /// The length of the constraint point `r_x`: the widest operation's row-variable count.
+ ///
+ /// Every operation matrix is padded with empty rows up to `2^log_constraint_point(cs)` rows.
+-pub fn log_constraint_point(cs: &ConstraintSystem) -> usize {
++pub fn log_constraint_point(cs: &(impl RowCounts + ?Sized)) -> usize {
+ 	log_rows(cs).into_iter().max().unwrap_or(0)
+ }
+ 
+@@ -101,7 +101,7 @@
+ /// # Preconditions
+ ///
+ /// * `r_x` has [`log_constraint_point`] coordinates.
+-pub fn padding_scales<E: FieldOps>(cs: &ConstraintSystem, r_x: &[E]) -> [E; 4] {
++pub fn padding_scales<E: FieldOps>(cs: &(impl RowCounts + ?Sized), r_x: &[E]) -> [E; 4] {
+ 	assert_eq!(r_x.len(), log_constraint_point(cs)); // precondition
+ 
+ 	// The suffix products of the single-coordinate factors: `eq(0, r_x[n..])` at index `n`.
+@@ -164,7 +164,7 @@
+ ///
+ /// Do not reorder these, and keep the same order in the prover.
+ pub fn reduce_constraints<Channel>(
+-	cs: &ConstraintSystem,
++	cs: &(impl RowCounts + ?Sized),
+ 	log_instances: usize,
+ 	channel: &mut Channel,
+ ) -> Result<ReductionOutput<Channel::Elem>, Error>
+--- a/binius/crates/verifier/src/verify.rs
++++ b/binius/crates/verifier/src/verify.rs
+@@ -1,7 +1,8 @@
+ // Copyright 2025 Irreducible Inc.
+ // Copyright 2026 The Binius Developers
+ 
+-use std::marker::PhantomData;
++use std::{marker::PhantomData, sync::Arc};
++use binius_core::constraint_system::implicit::{Implicit, RowCounts};
+ 
+ use binius_core::{
+ 	constraint_system::{ConstraintSystem, InoutSegment},
+@@ -43,6 +44,7 @@
+ /// instead, which wraps this with a BaseFold compiler.
+ #[derive(Debug, Clone)]
+ pub struct IOPVerifier {
++	implicit: Option<Arc<Implicit>>,
+ 	constraint_system: ConstraintSystem,
+ 	log_public_words: usize,
+ 	/// The constraint system's wiring matrix.
+@@ -60,12 +62,29 @@
+ 	pub fn new(constraint_system: ConstraintSystem, log_public_words: usize) -> Self {
+ 		let wiring = WiringInfo::new(&constraint_system, InoutSegment::Public);
+ 		Self {
++			implicit: None,
+ 			constraint_system,
+ 			log_public_words,
+ 			wiring,
+ 		}
+ 	}
+ 
++	/// Checks the family maps before any transcript or oracle is constructed.
++	pub fn new_implicit(system: Arc<Implicit>) -> Result<Self, &'static str> {
++		system.validate()?;
++		let log_public_words = system.header.log_public_words(InoutSegment::Public);
++		Ok(Self {
++			constraint_system: system.header.clone(),
++			wiring: WiringInfo::new_implicit(system.clone()),
++			implicit: Some(system),
++			log_public_words,
++		})
++	}
++
++	pub fn implicit(&self) -> Option<&Implicit> {
++		self.implicit.as_deref()
++	}
++
+ 	/// Returns the constraint system.
+ 	pub const fn constraint_system(&self) -> &ConstraintSystem {
+ 		&self.constraint_system
+@@ -73,6 +92,7 @@
+ 
+ 	/// Consumes the IOP verifier and returns the inner constraint system.
+ 	pub fn into_constraint_system(self) -> ConstraintSystem {
++		assert!(self.implicit.is_none(), "implicit systems require the template prover");
+ 		self.constraint_system
+ 	}
+ 
+@@ -205,7 +225,7 @@
+ 			z_challenge,
+ 			operand_claims,
+ 			..
+-		} = reduce_constraints(cs, 0, channel)?;
++		} = reduce_constraints(self.implicit().map_or(cs as &dyn RowCounts, |system| system), 0, channel)?;
+ 
+ 		// Reduce the operand claims to one witness evaluation.
+ 		let shift_output = {
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/merge.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/merge.rs
+@@ -2,12 +2,15 @@
+ //! Operation ports are aliases of control words, including outputs of hints.
+ //! Only the original private part of each operation needs additional storage.
+ use anyhow::{Context, Result, ensure};
++#[cfg(test)]
+ use binius_core::{
+-    AndConstraint, BmulConstraint, ConstraintSystem, ImulConstraint, Operand, ValueIndex,
+-    ValueSegment, ValueVec, ValueVecLayout, Word, ZeroConstraint,
++    AndConstraint, BmulConstraint, ImulConstraint, Operand, ValueSegment, ZeroConstraint,
+ };
++use binius_core::{ConstraintSystem, ValueIndex, ValueVec, ValueVecLayout, Word};
+ use std::collections::HashMap;
+-
++include!("implicit_compile.rs");
++
++#[cfg(test)]
+ pub(crate) struct Block<'a> {
+     pub cs: &'a ConstraintSystem,
+     /// Control indices in instance-major order, one entry per local inout.
+@@ -53,8 +56,7 @@
+             n_internal: 0,
+             n_scratch: 0,
+         });
+-        // ValueVec exposes mutable words but no writable segment slice. Keep
+-        // only the current operation block in scratch alongside the final vector.
++        // Copy the public prefix. Populate template outputs directly in the trace.
+         let mut cursor = 0u32;
+         let mut append = |words: &[Word]| {
+             for &word in words {
+@@ -69,17 +71,24 @@
+         append(binding);
+         let original = control.combined_witness();
+         let mut start = self.control_constants.len();
+-        for &end in &self.skip {
+-            append(&original[start..end]);
++        let private = values.non_public_mut();
++        let mut pos = 0;
++        for end in self
++            .skip
++            .iter()
++            .copied()
++            .chain(std::iter::once(original.len()))
++        {
++            let dst = &mut private[pos..pos + end - start];
++            dst.copy_from_slice(&original[start..end]);
++            pos += end - start;
+             start = end + 1;
+         }
+-        append(&original[start..]);
+         for (i, &len) in self.block_words.iter().enumerate() {
+-            let mut private = vec![Word::ZERO; len];
+-            fill_block(i, &mut private)?;
+-            append(&private);
+-        }
+-        ensure!(cursor as usize == values.size(), "merged witness length");
++            fill_block(i, &mut private[pos..pos + len])?;
++            pos += len;
++        }
++        ensure!(pos == private.len(), "merged witness length");
+         Ok(values)
+     }
+ }
+@@ -112,6 +121,7 @@
+     }
+ }
+ 
++#[cfg(test)]
+ fn rows<const N: usize, T: AsRef<[Operand; N]>>(
+     dst: &mut Vec<T>,
+     src: &[T],
+@@ -132,6 +142,7 @@
+     }));
+ }
+ 
++#[cfg(test)]
+ fn append_constraints(
+     dst: &mut ConstraintSystem,
+     src: &ConstraintSystem,
+@@ -164,6 +175,7 @@
+     );
+ }
+ 
++#[cfg(test)]
+ fn sizes(cs: &ConstraintSystem) -> [usize; 5] {
+     [
+         cs.n_private,
+@@ -184,6 +196,7 @@
+ 
+ /// Only the selected nonconstant control words and the four binding words
+ /// are public. All other inouts become private, or alias an existing word.
++#[cfg(test)]
+ pub fn merge(
+     control: &ConstraintSystem,
+     visible: &[ValueIndex],
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/native.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/native.rs
+@@ -8,10 +8,10 @@
+ };
+ use anyhow::{Context, Result, ensure};
+ use binius_alloc::GlobalAllocator;
+-use binius_core::{
+-    ValueVec, Word,
+-    constraint_system::{ConstraintSystem, InoutSegment},
+-};
++#[cfg(test)]
++use binius_core::ConstraintSystem;
++use binius_core::constraint_system::implicit::Implicit;
++use binius_core::{ValueVec, Word, constraint_system::InoutSegment};
+ use binius_field::{Ghash128b as F, arch::OptimalPackedB128 as Packed};
+ use binius_hash::StdHashSuite;
+ use binius_iop::channel::{
+@@ -45,6 +45,7 @@
+ }
+ 
+ impl Verifier {
++    #[cfg(test)]
+     pub fn new(cs: ConstraintSystem) -> Result<Self> {
+         let start = Instant::now();
+         cs.validate()?;
+@@ -52,6 +53,18 @@
+         ensure!(cs.n_private != 0, "empty private trace");
+         let public_log = cs.log_public_words(InoutSegment::Public);
+         let inner = IOPVerifier::new(cs, public_log);
++        Self::setup(inner, start)
++    }
++    pub fn from_templates(cs: Implicit) -> Result<Self> {
++        let start = Instant::now();
++        ensure!(
++            cs.header.n_inout == 8 && cs.header.n_private > 0,
++            "invalid implicit public interface"
++        );
++        let inner = IOPVerifier::new_implicit(Arc::new(cs)).map_err(anyhow::Error::msg)?;
++        Self::setup(inner, start)
++    }
++    fn setup(inner: IOPVerifier, start: Instant) -> Result<Self> {
+         let dummy = [Word::ZERO; 8];
+ 
+         // The wiring claim is evaluated over public data by verify_collection.
+@@ -74,7 +87,13 @@
+         let schedule = setup.into_oracle_schedule();
+         let n_specs = schedule.specs().len();
+         ensure!(
+-            n_specs == 4 + usize::from(inner.constraint_system().n_imul_constraints() != 0)
++            n_specs
++                == 4 + usize::from(
++                    inner.implicit().map_or_else(
++                        || inner.constraint_system().n_imul_constraints(),
++                        |x| x.counts[2]
++                    ) != 0
++                )
+                 && schedule.specs()[1].len == inner.n_witness_elems(),
+             "expected precommit, native trace, optional lookup, private and mask oracles"
+         );
+@@ -148,7 +167,10 @@
+                 "retained BaseFold data exceeds {limit} bytes"
+             );
+         }
+-        let keys = KeyCollection::build(v.inner.constraint_system(), InoutSegment::Public);
++        let keys = match v.inner.implicit() {
++            Some(system) => KeyCollection::build_implicit(system),
++            None => KeyCollection::build(v.inner.constraint_system(), InoutSegment::Public),
++        };
+         let outer = SpartanProver::new(v.outer.constraint_system().clone());
+         let pcs = additive_fri::prover(&v.pcs);
+         eprintln!("native_prover_setup_s={:.9}", start.elapsed().as_secs_f64());
+@@ -196,13 +218,23 @@
+         );
+         // IOPProver observes witness.inout() exactly once before committing
+         // the hidden segment. Only the verifier and replay observe it above.
+-        IOPProver::prove_borrowed::<_, Packed, _>(
+-            &v.inner,
+-            &self.keys,
+-            witness,
+-            &mut wrapped,
+-            &alloc,
+-        )?;
++        if v.inner.implicit().is_some() {
++            IOPProver::prove_implicit::<_, Packed, _>(
++                &v.inner,
++                &self.keys,
++                witness,
++                &mut wrapped,
++                &alloc,
++            )?;
++        } else {
++            IOPProver::prove_borrowed::<_, Packed, _>(
++                &v.inner,
++                &self.keys,
++                witness,
++                &mut wrapped,
++                &alloc,
++            )?;
++        }
+         eprintln!("native_iop_s={:.9}", start.elapsed().as_secs_f64());
+         let start = Instant::now();
+         wrapped.finish(rng)?;
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/single.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/single.rs
+@@ -3,11 +3,14 @@
+ //! transcript, projected y, M4 oracle, or standalone proof for any template.
+ use super::{Operation, Run};
+ use crate::{
+-    merge::{self, Block},
++    merge,
+     native::{Prover, Verifier},
+ };
+ use anyhow::{Result, ensure};
+-use binius_core::{ConstraintSystem, ValueIndex, ValueVec, Word};
++use binius_core::{
++    ValueIndex, ValueVec, Word,
++    constraint_system::implicit::{Implicit, RowCounts},
++};
+ use binius_utils::rayon::prelude::*;
+ use mikros_qafold::ShortBaseField;
+ use opening_gadgets::{
+@@ -17,17 +20,18 @@
+     model_wire::{ModelField, OpeningWitness},
+     raw_field::{F65521, KOALA_BEAR},
+ };
++use std::sync::Arc;
+ use std::time::Instant;
+ 
+ pub(crate) struct Collection {
+-    cs: ConstraintSystem,
++    cs: Implicit,
+     layout: merge::Layout,
+     control: CollectionCircuit,
+     metadata: Metadata,
+     root_digest: [u8; 32],
+     words: [Word; 8],
+     operations: Vec<Operation>,
+-    ports: Vec<Vec<ValueIndex>>,
++    ports: Vec<Arc<[ValueIndex]>>,
+     calls: [usize; 4],
+     logical_ports: usize,
+     pub(crate) rounds: Vec<(usize, usize)>,
+@@ -148,13 +152,24 @@
+             );
+             let ports = route(&mut remaining, calls[i], widths[i], lanes[i])?;
+             logical_ports += calls[i] * widths[i];
+-            blocks.push(Block { cs, ports });
++            blocks.push((
++                op.circuit.shared_constraints(),
++                Arc::<[ValueIndex]>::from(ports),
++            ));
+         }
+         ensure!(remaining.is_empty(), "unbound operation family");
+-        let (cs, layout) = merge::merge(control.circuit.constraint_system(), visible, &blocks)?;
++        let (cs, layout) = merge::compile(control.circuit.shared_constraints(), visible, &blocks)?;
++        eprintln!(
++            "single_template_rows={} single_instances={}",
++            cs.families
++                .iter()
++                .flat_map(|f| f.template.row_counts())
++                .sum::<usize>(),
++            cs.families.iter().map(|f| f.instances).sum::<usize>()
++        );
+         eprintln!(
+             "single_private_words={} single_and={} single_zero={} single_imul={} single_bmul={}",
+-            cs.n_private,
++            cs.header.n_private,
+             cs.n_and_constraints(),
+             cs.n_zero_constraints(),
+             cs.n_imul_constraints(),
+@@ -167,7 +182,7 @@
+                 src[start..start + 8].try_into().unwrap(),
+             ))
+         });
+-        let ports = blocks.into_iter().map(|b| b.ports).collect();
++        let ports = blocks.into_iter().map(|b| b.1).collect();
+         Ok(Self {
+             cs,
+             layout,
+@@ -210,7 +225,7 @@
+         proof: &OpeningWitness<F>,
+     ) -> Result<Run> {
+         let start = Instant::now();
+-        let verifier = Verifier::new(self.cs)?;
++        let verifier = Verifier::from_templates(self.cs)?;
+         let prover = Prover::new(&verifier)?;
+         let setup = start.elapsed();
+         let start = Instant::now();
+@@ -256,13 +271,14 @@
+ 
+     pub(crate) fn into_verifier(self) -> Result<(Verifier, [Word; 8])> {
+         let Self { cs, words, .. } = self;
+-        Ok((Verifier::new(cs)?, words))
++        Ok((Verifier::from_templates(cs)?, words))
+     }
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::merge::Block;
+ 
+     #[test]
+     fn every_lane_references_the_original_wire() {
+@@ -356,9 +372,25 @@
+         })?;
+         cs.verify(&trace)?;
+         let words: [Word; 8] = trace.inout().try_into().unwrap();
+-        let verifier = Verifier::new(cs)?;
++        let direct = Verifier::new(cs)?;
++        let packed = blocks
++            .iter()
++            .map(|b| {
++                (
++                    Arc::new(b.cs.clone()),
++                    Arc::<[ValueIndex]>::from(b.ports.clone()),
++                )
++            })
++            .collect::<Vec<_>>();
++        let (implicit, _) = merge::compile(
++            Arc::new(control),
++            &[0, 1, 2, 3].map(ValueIndex::inout),
++            &packed,
++        )?;
++        let verifier = Verifier::from_templates(implicit)?;
+         let prover = Prover::new(&verifier)?;
+         let proof = prover.prove(&verifier, &trace)?;
++        direct.verify_collection(&words, proof.clone())?;
+         verifier.verify_collection(&words, proof)
+     }
+ 

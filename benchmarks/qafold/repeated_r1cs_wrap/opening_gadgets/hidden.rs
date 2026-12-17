@@ -3,7 +3,7 @@
 use crate::{
     collection_eo,
     collection_transcript::Transcript,
-    hashes::{self, Blake2s},
+    hashes::{self, Blake3},
     hidden_layout, hidden_query,
     model_collection::CollectionCircuit,
     model_opening::{FieldShape, OpeningShape},
@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use binius_core::Word;
 use binius_frontend::{CircuitBuilder, Wire, WitnessFiller};
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::ShortBaseField;
 use serde::{Deserialize, Serialize};
 
@@ -94,7 +94,7 @@ pub struct Expected {
 }
 
 fn commitment(domain: &[u8], context: &[u8; 32], salt: &Salt, array: &[u8]) -> [u8; 32] {
-    let mut h = Blake2s256::new();
+    let mut h = ProtocolHash::new();
     h.update(domain);
     h.update(context);
     h.update(salt);
@@ -134,7 +134,7 @@ impl Prior {
     }
 
     fn context(&self) -> Result<[u8; 32]> {
-        Ok(Blake2s256::digest(serde_json::to_vec(&(
+        Ok(ProtocolHash::digest(serde_json::to_vec(&(
             self.version,
             self.field,
             self.capacity,
@@ -376,7 +376,7 @@ impl Metadata {
             expected.value_digest,
         ];
         for (i, list) in meta.words().into_iter().enumerate() {
-            let mut h = Blake2s::new(builder);
+            let mut h = Blake3::new(builder);
             h.append_const(builder, DOMAINS[i]);
             h.append_const(builder, &context);
             let salt = hashes::word_bytes(builder, &meta.salts[i], 8);

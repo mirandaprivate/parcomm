@@ -11,7 +11,7 @@ use core::{
     ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign},
 };
 
-use blake2::Blake2s256;
+use crate::ProtocolHash;
 use digest::Digest;
 use rand::RngCore;
 #[cfg(feature = "parallel")]
@@ -2335,7 +2335,7 @@ fn encode_remaining_extension_blocks<B: ShortBaseField>(
 }
 
 fn derive_level_seed(seed: &[u8; 32], level: usize) -> [u8; 32] {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     update_hash_frame(&mut hasher, b"domain", b"qafold-short/qa-level-seed/v1");
     update_hash_frame(&mut hasher, b"master-seed", seed);
     update_hash_frame(&mut hasher, b"level", &(level as u64).to_le_bytes());
@@ -2359,7 +2359,7 @@ fn sample_generator_element<B: ShortBaseField>(
     };
     let acceptance_limit = range - range % alphabet_size;
     for attempt in 0..u64::MAX {
-        let mut hasher = Blake2s256::new();
+        let mut hasher = ProtocolHash::new();
         update_hash_frame(
             &mut hasher,
             b"domain",
@@ -2407,7 +2407,7 @@ fn sample_generator_element<B: ShortBaseField>(
 }
 
 fn qa_generator_digest<B: ShortBaseField>(alphas: &[Vec<B>]) -> Result<[u8; 32], Error> {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     update_hash_frame(&mut hasher, b"domain", b"qafold-short/qa-generator/v1");
     update_hash_frame(&mut hasher, b"field-name", B::NAME.as_bytes());
     update_hash_frame(&mut hasher, b"modulus", &B::canonical_modulus_bytes());
@@ -2430,7 +2430,7 @@ fn qa_generator_digest<B: ShortBaseField>(alphas: &[Vec<B>]) -> Result<[u8; 32],
 }
 
 fn qa_sequence_generator_digest<B: ShortBaseField>(codes: &[ShortQaCode<B>]) -> [u8; 32] {
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     update_hash_frame(
         &mut hasher,
         b"domain",
@@ -2450,7 +2450,7 @@ fn qa_sequence_generator_digest<B: ShortBaseField>(codes: &[ShortQaCode<B>]) -> 
     hasher.finalize().into()
 }
 
-fn update_hash_frame(hasher: &mut Blake2s256, label: &[u8], bytes: &[u8]) {
+fn update_hash_frame(hasher: &mut ProtocolHash, label: &[u8], bytes: &[u8]) {
     hasher.update((label.len() as u64).to_le_bytes());
     hasher.update(label);
     hasher.update((bytes.len() as u64).to_le_bytes());

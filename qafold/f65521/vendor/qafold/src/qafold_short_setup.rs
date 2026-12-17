@@ -131,7 +131,7 @@ pub struct ShortQaFoldSetupCache<B: ShortBaseField> {
     /// Public shape bound by the merged leaf hashes.
     pub(super) shape: ShortQaSetupShape,
     /// Merkle tree over merged base-field rows.
-    pub(super) tree: Blake2sMerkleTree,
+    pub(super) tree: Blake3MerkleTree,
 }
 
 /// One setup-phase commitment to base-field setup columns.
@@ -663,7 +663,7 @@ fn hash_short_derived_parameters<B: ShortBaseField>(
     {
         return Err(Error::EncodingError);
     }
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", DERIVED_PARAMETERS_DOMAIN);
     absorb_short_field_metadata::<B>(&mut hasher);
     if B::DECIDE_SETUP_MODE == ShortQaDecideSetupMode::DirectInterleavedV1 {
@@ -717,7 +717,7 @@ fn hash_short_setup_commitments<B: ShortBaseField>(
     if levels.is_empty() || levels[0].is_some() {
         return Err(Error::EncodingError);
     }
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", SETUP_AGGREGATE_DOMAIN);
     absorb_short_field_metadata::<B>(&mut hasher);
     absorb_usize(&mut hasher, b"levels", levels.len())?;
@@ -743,7 +743,7 @@ fn hash_short_setup_commitments<B: ShortBaseField>(
 fn build_short_setup_tree<B: ShortBaseField>(
     encoded_entries: &[B],
     shape: ShortQaSetupShape,
-) -> Result<Blake2sMerkleTree, Error> {
+) -> Result<Blake3MerkleTree, Error> {
     shape.validate()?;
     let expected_len = shape
         .encoded_rows
@@ -761,7 +761,7 @@ fn build_short_setup_tree<B: ShortBaseField>(
     let leaves = (0..shape.encoded_rows)
         .map(|row| hash_short_setup_encoded_row::<B>(encoded_entries, shape, row))
         .collect::<Result<Vec<_>, Error>>()?;
-    Blake2sMerkleTree::from_leaves(leaves)
+    Blake3MerkleTree::from_leaves(leaves)
 }
 
 fn hash_short_setup_encoded_row<B: ShortBaseField>(
@@ -815,12 +815,12 @@ fn hash_short_setup_row<B: ShortBaseField>(
 fn short_setup_row_hasher<B: ShortBaseField>(
     shape: ShortQaSetupShape,
     row_index: usize,
-) -> Result<Blake2s256, Error> {
+) -> Result<ProtocolHash, Error> {
     shape.validate()?;
     if row_index >= shape.encoded_rows {
         return Err(Error::EncodingError);
     }
-    let mut hasher = Blake2s256::new();
+    let mut hasher = ProtocolHash::new();
     absorb_framed(&mut hasher, b"domain", SETUP_LEAF_DOMAIN);
     absorb_short_field_metadata::<B>(&mut hasher);
     if B::DECIDE_SETUP_MODE == ShortQaDecideSetupMode::DirectInterleavedV1 {
@@ -836,7 +836,7 @@ fn short_setup_row_hasher<B: ShortBaseField>(
 }
 
 fn absorb_short_setup_shape(
-    hasher: &mut Blake2s256,
+    hasher: &mut ProtocolHash,
     shape: ShortQaSetupShape,
 ) -> Result<(), Error> {
     shape.validate()?;
@@ -875,7 +875,7 @@ fn short_setup_encoded_row<B: ShortBaseField>(
         .collect())
 }
 
-fn absorb_short_field_metadata<B: ShortBaseField>(hasher: &mut Blake2s256) {
+fn absorb_short_field_metadata<B: ShortBaseField>(hasher: &mut ProtocolHash) {
     absorb_framed(hasher, b"field-name", B::NAME.as_bytes());
     absorb_framed(hasher, b"modulus", &B::canonical_modulus_bytes());
     absorb_framed(
@@ -890,7 +890,7 @@ fn absorb_short_field_metadata<B: ShortBaseField>(hasher: &mut Blake2s256) {
     );
 }
 
-fn absorb_usize(hasher: &mut Blake2s256, label: &[u8], value: usize) -> Result<(), Error> {
+fn absorb_usize(hasher: &mut ProtocolHash, label: &[u8], value: usize) -> Result<(), Error> {
     let value = u64::try_from(value).map_err(|_| Error::EncodingError)?;
     absorb_framed(hasher, label, &value.to_le_bytes());
     Ok(())

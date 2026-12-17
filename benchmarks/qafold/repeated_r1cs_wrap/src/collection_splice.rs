@@ -1,19 +1,19 @@
 //! Negative tests for the joint trace opening. Each chip still satisfies
 //! its own constraints after the attack, including all output checks.
 use super::*;
-use binius_circuits::blake2s::ref_compress;
+use binius_circuits::blake3::{ref_compress, CHUNK_END, CHUNK_START, ROOT};
 
 fn compression(message_word: u32) -> Vec<Word> {
-    compression_block(crate::path_step::INITIAL, message_word, 64, u32::MAX)
+    compression_block(crate::path_step::INITIAL, message_word, 64, CHUNK_START | CHUNK_END | ROOT)
 }
 
 fn compression_block(initial: [u32; 8], message_word: u32, bytes: u32, flag: u32) -> Vec<Word> {
     let message = [message_word; 16];
-    let output = ref_compress(initial, message, bytes, 0, flag);
+    let output = ref_compress(&initial, &message, 0, bytes, flag);
     initial
         .into_iter()
         .chain(message)
-        .chain([bytes, 0, flag])
+        .chain([0, bytes, flag])
         .chain(output)
         .map(|value| Word(u64::from(value)))
         .collect()
@@ -225,9 +225,9 @@ fn check_joint_splices(case: SpliceCase) -> Result<()> {
     // Call 1 feeds calls 2 and 3, the latter a padding copy. The chain
     // crosses batches in the single-lane case and crosses the low/high
     // 32-bit lanes of one physical batch in v6.
-    let first = compression_block(crate::path_step::INITIAL, 9, 64, 0);
+    let first = compression_block(crate::path_step::INITIAL, 9, 64, CHUNK_START);
     let chaining = std::array::from_fn(|i| first[27 + i].0 as u32);
-    let second = compression_block(chaining, 33, 128, u32::MAX);
+    let second = compression_block(chaining, 33, 64, CHUNK_END | ROOT);
     let calls = [compression(1), first, second.clone(), second];
     let hashes: Vec<_> = (0..calls[0].len())
         .flat_map(|column| calls.iter().map(move |p| p[column]))
@@ -392,7 +392,7 @@ fn check_joint_splices(case: SpliceCase) -> Result<()> {
                 state[0] ^= 1;
                 word = 33;
             }
-            let changed = compression_block(state, word, 128, u32::MAX);
+            let changed = compression_block(state, word, 64, CHUNK_END | ROOT);
             for (column, value) in messages.chunks_exact_mut(4).zip(changed) {
                 column[2..].fill(value);
             }

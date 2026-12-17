@@ -239,7 +239,7 @@ def run_case(args, name):
         ])
         require(outer["zk"] is True and outer["verified"] is True and (sha(prior), sha(claims)) == before,
                 "outer prover failed or changed the expected public inputs")
-        require(outer["extension_products"] > 0 and outer["blake2s_compressions"] > 0,
+        require(outer["extension_products"] > 0 and outer["blake3_compressions"] > 0,
                 "missing operation batches")
         if args.sampled:
             queries, rows = outer["opening_queries_and_rows"][0]

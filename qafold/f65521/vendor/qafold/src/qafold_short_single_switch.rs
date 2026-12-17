@@ -7,7 +7,7 @@ use crate::qafold_short::ShortQaMatrixClaim;
 
 use decide_carry::ShortQaCodeSwitchCarry;
 
-const DOMAIN: &[u8] = b"parcomm/qafold/one-switch/blake2s/v1";
+const DOMAIN: &[u8] = crate::protocol_hash::SWITCH_DOMAIN;
 
 fn top_claims<E: ShortFieldElement>(top: VerifiedRound<E>) -> ShortQaCodeSwitchCarry<E> {
     ShortQaCodeSwitchCarry {
@@ -105,6 +105,35 @@ impl<B: ShortBaseField> ShortQaFoldPC<B> {
     >
     where
         T: Fn(usize, &mut [B]) -> Result<(), Error> + Sync,
+        R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
+    {
+        self.open_product_rows_single_switch(
+            pp, setup, commitment, point, cache, column, row_block, full_matrix,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn open_product_rows_single_switch<T, R>(
+        &self,
+        pp: &ShortQaFoldParameters<B>,
+        setup: &ShortQaFoldSetupCommitments<B>,
+        commitment: &ShortQaFoldCommitment,
+        point: &[B::Extension],
+        cache: Option<ShortQaStreamedCache>,
+        column: T,
+        row_block: R,
+        full_matrix: bool,
+    ) -> Result<
+        (
+            B::Extension,
+            ShortQaFoldOpeningProof<B>,
+            [u8; 32],
+            ShortQaDecideProof<B>,
+        ),
+        Error,
+    >
+    where
+        T: crate::qafold_short_pc::TopProducts<B>,
         R: Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
     {
         self.validate_single_switch(pp, setup)?;

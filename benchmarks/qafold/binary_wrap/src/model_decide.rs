@@ -14,7 +14,7 @@ use mikros_qafold::{
 
 use crate::{
     field::PrimeField,
-    hashes::{self, Blake2s, Digest, word_bytes},
+    hashes::{self, Blake3, Digest, word_bytes},
     model_opening::{self, FieldShape, PendingH, SwitchContinuation},
     pcs_algebra::{Extension, PcsAlgebra, inverse_advice},
     sampler::sample_without_replacement,
@@ -910,14 +910,14 @@ fn setup_leaf_prefix(
     builder: &mut CircuitBuilder,
     field: FieldShape,
     shape: [usize; 7],
-) -> Blake2s {
+) -> Blake3 {
     use mikros_qafold::{FullPrime65521Ext8, koalabear::KoalaBearExt4};
     let name = if field.modulus == crate::field::F65521 {
         FullPrime65521Ext8::NAME
     } else {
         KoalaBearExt4::NAME
     };
-    let mut hash = Blake2s::new(builder);
+    let mut hash = Blake3::new(builder);
     hash.frame_const(builder, b"domain", b"qafold-short/setup-base-row/v1");
     hash.frame_const(builder, b"field-name", name.as_bytes());
     hash.frame_const(builder, b"modulus", &field.modulus.to_le_bytes());

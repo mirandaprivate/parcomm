@@ -1,0 +1,335 @@
+--- a/benchmarks/qafold/repeated_r1cs_wrap/Cargo.toml
++++ b/benchmarks/qafold/repeated_r1cs_wrap/Cargo.toml
+@@ -27,6 +27,7 @@
+ outer-grouped-products = ["outer-paired-operations"]
+ outer-packed-control = ["outer-grouped-products", "opening-gadgets/packed-control-v8"]
+ outer-packed-sums = ["outer-packed-control"]
++outer-single-packed = ["outer-packed-sums"]
+ 
+ [dev-dependencies]
+ opening-gadgets = { path = "opening_gadgets", features = ["test-projections"] }
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/lib.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/lib.rs
+@@ -18,3 +18,8 @@
+ mod shard_links;
+ pub mod veil_pads;
+ pub mod zk_iop;
++
++#[cfg(feature = "outer-single-packed")]
++mod merge;
++#[cfg(feature = "outer-single-packed")]
++mod native;
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/outer.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/outer.rs
+@@ -1,9 +1,10 @@
+ //! One outer proof of a private v4 ParComm opening. The public statement
+ //! belongs to the verifier. No native bytes or salts are verifier inputs.
+-use crate::{
+-    collection::{Collection, Run},
+-    zk_iop::Verifier,
+-};
++use crate::collection::Run;
++#[cfg(not(feature = "outer-single-packed"))]
++use crate::{collection::Collection, zk_iop::Verifier};
++#[cfg(feature = "outer-single-packed")]
++use crate::{collection::single::Collection, native::Verifier};
+ use anyhow::{Result, ensure};
+ use binius_core::Word;
+ use mikros_qafold::{ProtocolHash, Digest};
+@@ -21,7 +22,9 @@
+ // Never reinterpret a v1 statement or proof with a different circuit.
+ // Only mikros128/prepare.py installs the versioned packed-control headers.
+ const _: () = assert!(cfg!(feature = "outer-packed-control") == opening_gadgets::PACKED_CONTROL_V8);
+-const PROTOCOL: (&str, &[u8; 8], &[u8]) = if cfg!(feature = "outer-packed-sums") {
++const PROTOCOL: (&str, &[u8; 8], &[u8]) = if cfg!(feature = "outer-single-packed") {
++    ("parcomm-single-packed-v10", b"PCB3V010", b"ParComm/Binary/collection-v4/single-packed/v10")
++} else if cfg!(feature = "outer-packed-sums") {
+     (
+         "parcomm-matrix-outer-v9",
+         b"PCB3V009",
+@@ -78,13 +81,13 @@
+ };
+ pub const BACKEND: &str = PROTOCOL.0;
+ /// BLAKE3 compression, extension multiplication, base-field addition.
+-pub const BATCH_LOGS: [u8; 3] = [14, 14, 16];
++pub const BATCH_LOGS: [u8; 3] = if cfg!(feature = "outer-single-packed") { [0; 3] } else { [14, 14, 16] };
+ pub const DOT_BATCH_LOG: usize = 10;
+ const MAGIC: &[u8; 8] = PROTOCOL.1;
+ const HEADER: usize = 8 + 32 + 8;
+ // From v5 onward the masked projection precedes the argument.
+ // Reject an isolated y before allocating the statement-specific verifier.
+-const PROJECTION_BYTES: usize = if cfg!(feature = "outer-projected-wiring") {
++const PROJECTION_BYTES: usize = if cfg!(feature = "outer-projected-wiring") && !cfg!(feature = "outer-single-packed") {
+     16
+ } else {
+     0
+@@ -138,21 +141,26 @@
+         let mut h = ProtocolHash::new();
+         h.update(PROTOCOL.2);
+         h.update(MAGIC);
+-        h.update(BATCH_LOGS);
+-        if cfg!(feature = "outer-dot-blocks") {
+-            h.update([
+-                opening_gadgets::dispatch::DOT_TERMS as u8,
+-                DOT_BATCH_LOG as u8,
+-            ]);
+-        }
+-        if cfg!(feature = "outer-projected-wiring") {
+-            h.update([127, opening_gadgets::dispatch::AUX_PAIRS as u8]);
+-        }
+-        if cfg!(feature = "outer-paired-operations") {
+-            h.update([2, 32]); // Hash lanes per row and quotient width.
+-        }
+-        if cfg!(feature = "outer-grouped-products") {
+-            h.update([39, 4]); // F65521 radix bits and KoalaBear group size.
++        if cfg!(feature = "outer-single-packed") {
++            // BLAKE3 lanes, sum lanes, dot length, radix bits, coefficient group.
++            h.update([2u8, 64, opening_gadgets::dispatch::DOT_TERMS as u8, 39, 4]);
++        } else {
++            h.update(BATCH_LOGS);
++            if cfg!(feature = "outer-dot-blocks") {
++                h.update([
++                    opening_gadgets::dispatch::DOT_TERMS as u8,
++                    DOT_BATCH_LOG as u8,
++                ]);
++            }
++            if cfg!(feature = "outer-projected-wiring") {
++                h.update([127, opening_gadgets::dispatch::AUX_PAIRS as u8]);
++            }
++            if cfg!(feature = "outer-paired-operations") {
++                h.update([2, 32]); // Hash lanes per row and quotient width.
++            }
++            if cfg!(feature = "outer-grouped-products") {
++                h.update([39, 4]); // F65521 radix bits and KoalaBear group size.
++            }
+         }
+         h.update(serde_json::to_vec(&(&prior, &expected))?);
+         Ok(Self {
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/hash_paired.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/hash_paired.rs
+@@ -5,13 +5,17 @@
+     /// Each of the 35 original columns is split into two consecutive columns
+     /// of `count` rows, preserving both the flattened order and the M4 pairs.
+     pub(super) fn hash_paired(count: usize) -> Result<Self> {
++        Self::hash_pair_template(count, true)
++    }
++
++    pub(super) fn hash_pair_template(count: usize, projected: bool) -> Result<Self> {
+         ensure!(
+             count >= 2 && count.is_multiple_of(2),
+             "paired hash expects a positive even number of physical rows"
+         );
+         let builder = CircuitBuilder::new();
+         let raw: Vec<_> = (0..70).map(|_| builder.add_inout()).collect();
+-        let ports = Self::payload(&builder, &raw, true);
++        let ports = Self::payload(&builder, &raw, projected);
+         // Constrain both halves before packing. Otherwise a noncanonical
+         // low word can cancel bits in the high word, or shifting the high
+         // word can silently discard bits. Only the projection mask is free.
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/packed_sums.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/packed_sums.rs
+@@ -5,7 +5,7 @@
+ use crate::binding::SUM_LANES;
+ 
+ // Transpose 64 words into bit planes. Every exchange is constrained.
+-fn planes(b: &CircuitBuilder, raw: &[Wire], width: usize, shift: usize) -> Vec<Wire> {
++fn planes(b: &CircuitBuilder, raw: &[Wire], width: usize, shift: usize, projected: bool) -> Vec<Wire> {
+     assert_eq!(raw.len(), SUM_LANES);
+     let bits = width.next_power_of_two();
+     // SAR(x,s) XOR SHR(x,s) is the sign bit repeated in the top s
+@@ -13,14 +13,14 @@
+     // including the projection mask itself. Bits width..62 must be zero.
+     let k = width as u32;
+     for &word in raw {
+-        let overflow = b.bxor_multi(&[b.sar(word, k), b.sar(word, k + 1), b.shr(word, k + 1)]);
++        let overflow = if projected { b.bxor_multi(&[b.sar(word, k), b.sar(word, k + 1), b.shr(word, k + 1)]) } else { b.shr(word, k) };
+         b.assert_zero("sum payload width", overflow);
+     }
+     // Only the first word needs an explicit mask. Every nonzero shift
+     // discards bit 63, and the width checks prevent payload overlap.
+     let mut v = Vec::with_capacity(bits);
+     for i in 0..bits {
+-        let mut word = b.bxor_multi(&[raw[i], b.sar(raw[i], 1), b.shr(raw[i], 1)]);
++        let mut word = if projected { b.bxor_multi(&[raw[i], b.sar(raw[i], 1), b.shr(raw[i], 1)]) } else { raw[i] };
+         for j in (bits..SUM_LANES).step_by(bits) {
+             word = b.bxor(word, b.shl(raw[i + j], j as u32));
+         }
+@@ -66,6 +66,10 @@
+ 
+ impl Operation {
+     pub(super) fn packed_sums(count: usize, modulus: u64) -> Result<Self> {
++        Self::sum_template(count, modulus, true)
++    }
++
++    pub(super) fn sum_template(count: usize, modulus: u64, projected: bool) -> Result<Self> {
+         let (width, shift) = match modulus {
+             F65521 => (16, 4),
+             KOALA_BEAR => (31, 24),
+@@ -74,7 +78,7 @@
+         let b = CircuitBuilder::new();
+         let raw: Vec<_> = (0..3 * SUM_LANES).map(|_| b.add_inout()).collect();
+         let [x, y, z] = std::array::from_fn(|i| {
+-            planes(&b, &raw[i * SUM_LANES..(i + 1) * SUM_LANES], width, shift)
++            planes(&b, &raw[i * SUM_LANES..(i + 1) * SUM_LANES], width, shift, projected)
+         });
+ 
+         // For canonical inputs x+y=z+q*p with q a bit. Since p is odd,
+@@ -171,7 +175,7 @@
+         for (p, width, shift) in [(F65521, 16, 4), (KOALA_BEAR, 31, 24)] {
+             let b = CircuitBuilder::new();
+             let raw: Vec<_> = (0..64).map(|_| b.add_inout()).collect();
+-            let wires = planes(&b, &raw, width, shift);
++            let wires = planes(&b, &raw, width, shift, true);
+             let op = Operation::new(b, raw, 2)?;
+             let ports = fixture(128, p);
+             let table = op.populate(&ports[..128])?;
+--- a/benchmarks/qafold/repeated_r1cs_wrap/src/collection.rs
++++ b/benchmarks/qafold/repeated_r1cs_wrap/src/collection.rs
+@@ -130,11 +130,21 @@
+         Self::folded_mode(count, params, terms, false)
+     }
+ 
+-    fn folded_mode(
++    fn folded_mode(count: usize, params: (u64, usize, u64), terms: usize, projected: bool) -> Result<Self> {
++        Self::folded_impl(count, params, terms, projected, projected && cfg!(feature = "outer-grouped-products"))
++    }
++
++    #[cfg(feature = "outer-single-packed")]
++    fn direct_product(params: (u64, usize, u64), terms: usize) -> Result<Self> {
++        Self::folded_impl(1, params, terms, false, true)
++    }
++
++    fn folded_impl(
+         count: usize,
+         (p, n, nr): (u64, usize, u64),
+         terms: usize,
+         projected: bool,
++        grouped: bool,
+     ) -> Result<Self> {
+         ensure!(
+             terms == 1 || terms == dispatch::DOT_TERMS,
+@@ -154,7 +164,7 @@
+             .chunks_exact(2 * n)
+             .map(|pair| (pair[..n].to_vec(), pair[n..].to_vec()))
+             .unzip();
+-        if projected && cfg!(feature = "outer-grouped-products") {
++        if grouped {
+             field.constrain_ext_dot_grouped(&x, &y, nr, output);
+         } else if projected && cfg!(feature = "outer-paired-operations") {
+             field.constrain_ext_dot_quotient(&x, &y, nr, output);
+@@ -810,3 +820,7 @@
+ #[cfg(test)]
+ #[path = "../opening_gadgets/projection_tests.rs"]
+ mod projection_tests;
++
++#[cfg(feature = "outer-single-packed")]
++#[path = "single.rs"]
++pub(crate) mod single;
+--- a/benchmarks/qafold/repeated_r1cs_wrap/run_outer.py
++++ b/benchmarks/qafold/repeated_r1cs_wrap/run_outer.py
+@@ -19,6 +19,7 @@
+ import tempfile
+ 
+ BACKENDS = {v: f"parcomm-matrix-outer-v{v}" for v in (1, 2, 3, 4, 5, 6, 7, 8, 9)}
++BACKENDS[10] = "parcomm-single-packed-v10"
+ BACKEND = BACKENDS[1]
+ BATCH_LOGS = [14, 14, 16]
+ DOT_TERMS = 16
+@@ -124,7 +125,7 @@
+ 
+ 
+ def plan_inner(args):
+-    require(args.outer_version in (5, 7, 8, 9), "inner planning requires --outer-version 5 or 7")
++    require(args.outer_version in (5, 7, 8, 9, 10), "unsupported planning version")
+     if getattr(args, "optimize_merged", False) or (
+             args.outer_version >= 7 and getattr(args, "optimize_inner", False) and args.terminal_log is None):
+         return ranked_candidates(args)[0]
+@@ -177,7 +178,7 @@
+                 "native hidden commitment or binding missing")
+     else:
+         require(len(records) == 1 and records[0]["zk"] is True and records[0]["backend"] == BACKENDS[version]
+-                and records[0]["batch_logs"] == BATCH_LOGS,
++                and records[0]["batch_logs"] == ([0, 0, 0] if version == 10 else BATCH_LOGS),
+                 f"unexpected {phase} backend")
+         if version >= 5:
+             check_fri_policy(records[0])
+@@ -266,11 +267,14 @@
+                    + (PROJECTION_PARAMS if version >= 5 else [])
+                    + (PAIRED_HASH_PARAMS if version >= 6 else [])
+                    + (V7_PARAMS if version >= 7 else []))
++    if version == 10:
++        domain = b"ParComm/Binary/collection-v4/single-packed/v10"
++        params = bytes([2, 64, DOT_TERMS, *V7_PARAMS])
+     digest = blake3(domain + magic + params + b"[" + b",".join(statements) + b"]").digest()
+     with proof.open("rb") as stream:
+         header = stream.read(48)
+     # Projected versions carry the masked projection y before the proof proper.
+-    prefix = 16 if version >= 5 else 0
++    prefix = 16 if 5 <= version <= 9 else 0
+     require(header[:8] == magic and header[8:40] == digest
+             and int.from_bytes(header[40:48], "little") == proof.stat().st_size - 48 > prefix,
+             "invalid outer proof frame or statement binding")
+@@ -318,30 +322,43 @@
+                        "witness_seconds", "zk_prover_seconds", "wrapper_prover_seconds",
+                        "in_process_verifier_seconds")
+         outer.update(backend=backend, zk=True, proof_bytes=data["proof_bytes"],
+-                     batch_logs=BATCH_LOGS, control_shards=data["control_shards"])
++                     batch_logs=data["batch_logs"], control_shards=data["control_shards"])
+         for key in OPERATIONS:
+             require(type(data[key]) is int and data[key] >= 0, "invalid outer operation count")
+             outer[key] = data[key]
+-        for op, batches, log in zip(OPERATIONS[:3], OPERATIONS[3:6], BATCH_LOGS):
+-            limit = 1 << log
+-            if version >= 6 and op == "blake3_compressions":
+-                limit *= PAIRED_HASH_PARAMS[0]
+-            require(outer[op] > 0 and outer[batches] == (outer[op] + limit - 1) // limit,
+-                    "inconsistent outer batch count")
+-        if version >= 3:
+-            blocks, batches = data["dot_blocks"], data["dot_batches"]
+-            limit = 1 << DOT_BATCH_LOG
+-            require(type(blocks) is int and blocks >= 0 and type(batches) is int
+-                    and batches == (blocks + limit - 1) // limit, "inconsistent dot batch count")
+-            outer.update(dot_blocks=blocks, dot_batches=batches)
+-            if version >= 5:
+-                check_projected_ports(outer, args.field, version)
+-                outer.update(FRI_POLICY)
++        if version == 10:
++            degree = 8 if args.field == "f65521-ext8" else 4
++            blocks = data["dot_blocks"]
++            require(type(blocks) is int and blocks >= 0 and data["dot_batches"] == int(blocks > 0),
++                    "unexpected direct dot layout")
++            outer.update(dot_blocks=blocks, dot_batches=data["dot_batches"], **FRI_POLICY)
++            words = (4 + 35 * outer["blake3_compressions"] + 3 * degree * outer["extension_products"]
++                     + 3 * outer["modular_sums"] + (2 * DOT_TERMS + 1) * degree * blocks)
++            require(outer["control_shards"] == 1 and outer["physical_port_words"] == 0
++                    and outer["logical_port_words"] == words
++                    and all(outer[k] > 0 for k in OPERATIONS[:3])
++                    and all(outer[k] == 1 for k in OPERATIONS[3:6]), "invalid direct routing")
+         else:
+-            require(data.get("dot_blocks", 0) == data.get("dot_batches", 0) == 0,
+-                    "unexpected dot operations")
+-        require(outer["control_shards"] > 0 and 0 < outer["physical_port_words"] <= outer["logical_port_words"],
+-                "invalid outer routing statistics")
++            for op, batches, log in zip(OPERATIONS[:3], OPERATIONS[3:6], BATCH_LOGS):
++                limit = 1 << log
++                if version >= 6 and op == "blake3_compressions":
++                    limit *= PAIRED_HASH_PARAMS[0]
++                require(outer[op] > 0 and outer[batches] == (outer[op] + limit - 1) // limit,
++                        "inconsistent outer batch count")
++            if version >= 3:
++                blocks, batches = data["dot_blocks"], data["dot_batches"]
++                limit = 1 << DOT_BATCH_LOG
++                require(type(blocks) is int and blocks >= 0 and type(batches) is int
++                        and batches == (blocks + limit - 1) // limit, "inconsistent dot batch count")
++                outer.update(dot_blocks=blocks, dot_batches=batches)
++                if version >= 5:
++                    check_projected_ports(outer, args.field, version)
++                    outer.update(FRI_POLICY)
++            else:
++                require(data.get("dot_blocks", 0) == data.get("dot_batches", 0) == 0,
++                        "unexpected dot operations")
++            require(outer["control_shards"] > 0 and 0 < outer["physical_port_words"] <= outer["logical_port_words"],
++                    "invalid outer routing statistics")
+         # This schedule is derived from the public capacity and configuration.
+         rounds = data["opening_queries_and_rows"]
+         require(rounds and data["decide_levels"] == len(rounds) - 1

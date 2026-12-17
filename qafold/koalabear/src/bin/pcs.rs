@@ -1,4 +1,4 @@
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::{
     ShortBaseField, ShortFieldElement,
     koalabear::{KoalaBear as B, KoalaBearExt4 as F},
@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         json!({"stage":"setup","seconds":start.elapsed().as_secs_f64(),"chunk_log":chunk_log,"logical_log":logical_log,"active_entries":active,"input_bytes":2*active,"field":"KoalaBear/X^4-3","packing_lanes":4,"threads":threads,"columns":32,"query_rf_target_bits":100,"parameter_digest":format!("{:x?}",pcs.parameter_digest())})
     );
     let mut input = io::stdin().lock();
-    let mut hash = Blake2s256::new();
+    let mut hash = ProtocolHash::new();
     let mut rng = StdRng::seed_from_u64(0x504353313642);
     let point: Vec<F> = (0..logical_log)
         .map(|_| F::sample_uniform(&mut rng))
@@ -122,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         proof_total += bytes.len();
         println!(
             "{}",
-            json!({"stage":"block_verified","block":block,"commit_seconds":commit_seconds,"opening_decide_serialization_seconds":opening_seconds,"verify_seconds":verify_seconds,"proof_bytes":bytes.len(),"proof_blake2s":format!("{:x}",Blake2s256::digest(&bytes)),"projection_ms":proof.timings.projection_ms,"sumcheck_ms":proof.timings.sumcheck_ms,"native_opening_ms":proof.timings.native_opening_ms,"decide_ms":proof.timings.decide_ms})
+            json!({"stage":"block_verified","block":block,"commit_seconds":commit_seconds,"opening_decide_serialization_seconds":opening_seconds,"verify_seconds":verify_seconds,"proof_bytes":bytes.len(),"proof_blake3":format!("{:x}",ProtocolHash::digest(&bytes)),"projection_ms":proof.timings.projection_ms,"sumcheck_ms":proof.timings.sumcheck_ms,"native_opening_ms":proof.timings.native_opening_ms,"decide_ms":proof.timings.decide_ms})
         );
     }
     let mut extra = [0u8; 1];
@@ -131,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!(
         "{}",
-        json!({"stage":"complete","verified":true,"scope":"PCS only; sequential chunk commitments, fixed benchmark point, no ParComm/ZK claim","chunks":roots.len(),"roots":roots,"global_evaluation":format!("{:?}",global),"input_blake2s":format!("{:x}",hash.finalize()),"commit_seconds":commit_total,"opening_seconds":open_total,"prover_seconds":commit_total+open_total,"verify_seconds":verify_total,"proof_bytes":proof_total,"commitment_bytes":32*(1usize<<split)})
+        json!({"stage":"complete","verified":true,"scope":"PCS only; sequential chunk commitments, fixed benchmark point, no ParComm/ZK claim","chunks":roots.len(),"roots":roots,"global_evaluation":format!("{:?}",global),"input_blake3":format!("{:x}",hash.finalize()),"commit_seconds":commit_total,"opening_seconds":open_total,"prover_seconds":commit_total+open_total,"verify_seconds":verify_total,"proof_bytes":proof_total,"commitment_bytes":32*(1usize<<split)})
     );
     Ok(())
 }

@@ -59,7 +59,7 @@ def measure(field):
             require(tuple(x.read_bytes() for x in inputs[:2])==original,"public statement changed")
             require(record["proof_sha256"]==proof_hash(inputs[2]),"proof changed")
             record["independent"]=run(tmp,7,exe,1,"verify-outer",*inputs)
-            for metric in ("blake2s_compressions","extension_products","modular_sums",
+            for metric in ("blake3_compressions","extension_products","modular_sums",
                            "physical_port_words","traces","batch_logs","opening_queries_and_rows"):
                 require(base[metric]==record["wrapper"][metric],metric+" changed")
             if name=="fused":

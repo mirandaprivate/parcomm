@@ -1,17 +1,17 @@
 use binius_frontend::{CircuitBuilder, Wire};
 
 use crate::field::{F65521, KOALA_BEAR, PrimeField};
-use crate::hashes::{Blake2s, Digest, word_bytes};
+use crate::hashes::{Blake3, Digest, word_bytes};
 
 pub struct Transcript {
-    hash: Blake2s,
+    hash: Blake3,
     counter: u64,
     width: usize,
 }
 
 impl Transcript {
     pub fn new(builder: &mut CircuitBuilder, width: usize) -> Self {
-        let mut hash = Blake2s::new(builder);
+        let mut hash = Blake3::new(builder);
         hash.frame_const(builder, b"domain", b"brakefold/qafold-short-pcs/v2");
         Self {
             hash,
@@ -163,10 +163,10 @@ impl Transcript {
 mod tests {
     use super::*;
     use binius_core::{verify::verify_constraints, word::Word};
-    use blake2::{Blake2s256, Digest as _};
+    use mikros_qafold::{ProtocolHash, Digest as _};
     use mikros_qafold::{FullPrime65521Ext8, ShortBaseField, koalabear::KoalaBearExt4};
 
-    fn frame(hash: &mut Blake2s256, label: &[u8], data: &[u8]) {
+    fn frame(hash: &mut ProtocolHash, label: &[u8], data: &[u8]) {
         hash.update((label.len() as u64).to_le_bytes());
         hash.update(label);
         hash.update((data.len() as u64).to_le_bytes());
@@ -174,7 +174,7 @@ mod tests {
     }
 
     fn sample<B: ShortBaseField>(
-        hash: &Blake2s256,
+        hash: &ProtocolHash,
         label: &[u8],
         counter: u64,
         attempt: u64,
@@ -190,7 +190,7 @@ mod tests {
     }
 
     fn check_rejected_first_candidate<B: ShortBaseField>(width: usize) {
-        let mut prefix = Blake2s256::new();
+        let mut prefix = ProtocolHash::new();
         frame(&mut prefix, b"domain", b"brakefold/qafold-short-pcs/v2");
         let (nonce, mut prefix) = (0u64..10_000)
             .find_map(|nonce| {

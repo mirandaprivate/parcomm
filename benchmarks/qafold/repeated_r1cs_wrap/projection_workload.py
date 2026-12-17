@@ -93,7 +93,7 @@ def operation_tables(profile, estimates, variants):
             raise ValueError("expected a verified comparison with the standard batch sizes")
         padded = {}
         for table, counter, count, limit in (
-                ("hash_batches", "blake2s_compressions", profile["blake2s_compressions"], 14),
+                ("hash_batches", "blake3_compressions", profile["blake3_compressions"], 14),
                 ("product_batches", "extension_products", estimates["v4_single_products"], 14),
                 ("sum_batches", "modular_sums", estimates["v4_modular_sums"], 16),
                 ("dot_batches", "dot_blocks", estimates["dot_blocks"], 10)):

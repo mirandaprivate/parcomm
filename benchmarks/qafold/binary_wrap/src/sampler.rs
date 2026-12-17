@@ -3,7 +3,7 @@
 use binius_core::Word;
 use binius_frontend::{CircuitBuilder, Hint, Wire};
 
-use crate::hashes::{Blake2s, Digest, word_bytes};
+use crate::hashes::{Blake3, Digest, word_bytes};
 
 /// Replay the native truncated Fisher–Yates shuffle.
 ///
@@ -24,7 +24,7 @@ pub fn sample_without_replacement(
             .collect();
     }
 
-    let mut prefix = Blake2s::new(builder);
+    let mut prefix = Blake3::new(builder);
     prefix.append_const(builder, b"qafold-short-index/v1");
     let seed_bytes = word_bytes(builder, seed, 4);
     prefix.absorb(builder, &seed_bytes);
@@ -53,7 +53,7 @@ pub fn sample_without_replacement(
 
 fn sample_below(
     builder: &mut CircuitBuilder,
-    prefix: &Blake2s,
+    prefix: &Blake3,
     counter: Wire,
     upper: usize,
 ) -> (Wire, Wire) {
@@ -83,7 +83,7 @@ fn sample_below(
     (bounded_remainder(builder, used, upper), counter)
 }
 
-fn candidate(builder: &mut CircuitBuilder, prefix: &Blake2s, counter: Wire) -> Wire {
+fn candidate(builder: &mut CircuitBuilder, prefix: &Blake3, counter: Wire) -> Wire {
     let mut hash = prefix.clone();
     let bytes = word_bytes(builder, &[counter], 8);
     hash.absorb(builder, &bytes);
@@ -131,7 +131,7 @@ impl Hint for DivMod {
 mod tests {
     use super::*;
     use binius_core::verify::verify_constraints;
-    use blake2::{Blake2s256, Digest as _};
+    use mikros_qafold::{ProtocolHash, Digest as _};
     use std::collections::BTreeMap;
 
     fn reference(seed: &[u8; 32], population: usize, count: usize) -> (Vec<u64>, usize) {
@@ -145,7 +145,7 @@ mod tests {
             let limit = range - range % upper;
             let start = counter;
             let slot = loop {
-                let mut hash = Blake2s256::new();
+                let mut hash = ProtocolHash::new();
                 hash.update(b"qafold-short-index/v1");
                 hash.update(seed);
                 hash.update(counter.to_le_bytes());

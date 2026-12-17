@@ -1,46 +1,7 @@
-//! Two independent BLAKE2s-256 lanes in one Binius64 word.
-//!
-//! Binius64's 32-bit add and rotate gates operate independently on each
-//! half of the word. Packing two hashes before applying those gates shares
-//! the word constraints while keeping both RFC 7693 digests exact.
-
-use binius_circuits::blake2s::g_function;
+//! Two BLAKE3 compression lanes per Binius64 word for equal-length inputs.
+use binius_circuits::blake3::{blake3_compress_2x, IV, CHUNK_START, CHUNK_END, ROOT};
 use binius_frontend::{CircuitBuilder, Wire};
-
 use crate::hashes::{Digest, PARENT_DOMAIN, word_bytes};
-
-const IV: [u32; 8] = [
-    0x6a09_e667,
-    0xbb67_ae85,
-    0x3c6e_f372,
-    0xa54f_f53a,
-    0x510e_527f,
-    0x9b05_688c,
-    0x1f83_d9ab,
-    0x5be0_cd19,
-];
-const SIGMA: [[usize; 16]; 10] = [
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
-    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
-    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
-    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
-    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
-    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
-    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
-    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
-    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
-];
-const MIX: [[usize; 4]; 8] = [
-    [0, 4, 8, 12],
-    [1, 5, 9, 13],
-    [2, 6, 10, 14],
-    [3, 7, 11, 15],
-    [0, 5, 10, 15],
-    [1, 6, 11, 12],
-    [2, 7, 8, 13],
-    [3, 4, 9, 14],
-];
 
 fn pack(builder: &CircuitBuilder, lo: Wire, hi: Wire) -> Wire {
     builder.bxor(lo, builder.shl(hi, 32))
@@ -58,124 +19,45 @@ fn unpack(builder: &CircuitBuilder, words: Digest) -> [Digest; 2] {
     ]
 }
 
-fn compress(
-    builder: &mut CircuitBuilder,
-    state: Digest,
-    block: [Wire; 16],
-    counters: [u64; 2],
-    final_block: bool,
-) -> Digest {
-    let initial = IV.map(|word| pack_constant(builder, word, word));
-    let mut v: [Wire; 16] = std::array::from_fn(|i| if i < 8 { state[i] } else { initial[i - 8] });
-    let low_counter = pack_constant(builder, counters[0] as u32, counters[1] as u32);
-    let high_counter = pack_constant(
-        builder,
-        (counters[0] >> 32) as u32,
-        (counters[1] >> 32) as u32,
-    );
-    v[12] = builder.bxor(v[12], low_counter);
-    v[13] = builder.bxor(v[13], high_counter);
-    if final_block {
-        v[14] = builder.bxor(v[14], builder.add_constant_64(u64::MAX));
-    }
-    for schedule in SIGMA {
-        for ([a, b, c, d], words) in MIX.into_iter().zip(schedule.chunks_exact(2)) {
-            (v[a], v[b], v[c], v[d]) = g_function(
-                builder,
-                v[a],
-                v[b],
-                v[c],
-                v[d],
-                block[words[0]],
-                block[words[1]],
-            );
-        }
-    }
-    std::array::from_fn(|i| builder.bxor_multi(&[state[i], v[i], v[i + 8]]))
-}
-
-/// Compress two blocks with the same finalization flag. Unpacked input
-/// state and message wires must contain canonical 32-bit words.
-#[cfg(test)]
 fn compress_pair(
-    builder: &mut CircuitBuilder,
-    states: &[Digest; 2],
-    blocks: &[[Wire; 16]; 2],
-    counters: [u64; 2],
-    final_block: bool,
+    builder: &CircuitBuilder, states: &[Digest; 2], blocks: &[[Wire; 16]; 2],
+    counters: [u64; 2], len: u32, flags: u32,
 ) -> [Digest; 2] {
-    let packed_state = std::array::from_fn(|i| pack(builder, states[0][i], states[1][i]));
-    let packed_block = std::array::from_fn(|i| pack(builder, blocks[0][i], blocks[1][i]));
-    let output = compress(builder, packed_state, packed_block, counters, final_block);
-    unpack(builder, output)
+    let cv = std::array::from_fn(|i| pack(builder, states[0][i], states[1][i]));
+    let block = std::array::from_fn(|i| pack(builder, blocks[0][i], blocks[1][i]));
+    let digest = blake3_compress_2x(builder, cv, block,
+        pack_constant(builder, counters[0] as u32, counters[1] as u32),
+        pack_constant(builder, (counters[0] >> 32) as u32, (counters[1] >> 32) as u32),
+        pack_constant(builder, len, len), pack_constant(builder, flags, flags));
+    unpack(builder, digest)
 }
 
-/// Hash two equal-length byte vectors while retaining a packed state across
-/// blocks. The caller supplies byte wires constrained to 0..=255.
-fn blake2s_pair(builder: &mut CircuitBuilder, left: &[Wire], right: &[Wire]) -> [Digest; 2] {
-    let mut state = IV.map(|word| pack_constant(builder, word, word));
-    state[0] = builder.bxor(state[0], pack_constant(builder, 0x0101_0020, 0x0101_0020));
-    packed_blake2s_suffix(builder, state, 0, &[], [left, right])
-}
-
-/// Continue two messages from a common streaming prefix, retaining the packed
-/// state from the first new block through finalization.
-pub(crate) fn blake2s_pair_suffix(
-    builder: &mut CircuitBuilder,
-    state: &Digest,
-    processed: u64,
-    pending: &[Wire],
-    suffixes: [&[Wire]; 2],
-) -> [Digest; 2] {
-    let state = state.map(|word| pack(builder, word, word));
-    packed_blake2s_suffix(builder, state, processed, pending, suffixes)
-}
-
-fn packed_blake2s_suffix(
-    builder: &mut CircuitBuilder,
-    mut state: Digest,
-    processed: u64,
-    pending: &[Wire],
-    suffixes: [&[Wire]; 2],
-) -> [Digest; 2] {
-    assert!(pending.len() <= 64);
-    assert_eq!(suffixes[0].len(), suffixes[1].len());
-    let zero = builder.add_constant_64(0);
-    let length = pending.len() + suffixes[0].len();
-    let blocks = length.div_ceil(64).max(1);
-    for block_index in 0..blocks {
-        let offset = block_index * 64;
-        let block = std::array::from_fn(|i| {
-            let start = offset + i * 4;
-            let bytes = std::array::from_fn::<Wire, 4, _>(|j| {
-                let index = start + j;
-                if let Some(&byte) = pending.get(index) {
-                    pack(builder, byte, byte)
-                } else {
-                    let suffix_index = index - pending.len();
-                    pack(
-                        builder,
-                        suffixes[0].get(suffix_index).copied().unwrap_or(zero),
-                        suffixes[1].get(suffix_index).copied().unwrap_or(zero),
-                    )
-                }
-            });
-            builder.bxor_multi(&[
-                bytes[0],
-                builder.shl(bytes[1], 8),
-                builder.shl(bytes[2], 16),
-                builder.shl(bytes[3], 24),
-            ])
+fn blake3_pair(builder: &mut CircuitBuilder, left: &[Wire], right: &[Wire]) -> [Digest; 2] {
+    assert_eq!(left.len(), right.len());
+    if left.len() > 1024 {
+        return [left, right].map(|message| {
+            let mut h = crate::hashes::Blake3::new(builder);
+            h.absorb(builder, message);
+            h.finish(builder)
         });
-        let count = processed
-            .checked_add((offset + 64).min(length) as u64)
-            .expect("BLAKE2s byte counter overflow");
-        state = compress(builder, state, block, [count; 2], block_index + 1 == blocks);
     }
-    unpack(builder, state)
+    let zero = builder.add_constant_64(0);
+    let mut states = [IV.map(|x| builder.add_constant_64(x.into())); 2];
+    for index in 0..left.len().max(1).div_ceil(64) {
+        let start = 64 * index;
+        let len = (left.len() - start).min(64);
+        let blocks = [left, right].map(|message| {
+            let mut bytes = [zero; 64];
+            bytes[..len].copy_from_slice(&message[start..start+len]);
+            crate::hashes::block_words(builder, &bytes)
+        });
+        let mut flags = if index == 0 { CHUNK_START } else { 0 };
+        if start + len == left.len() { flags |= CHUNK_END | ROOT; }
+        states = compress_pair(builder, &states, &blocks, [0; 2], len as u32, flags);
+    }
+    states
 }
 
-/// Authenticate both sampled leaves with their native QAFold Merkle paths.
 pub(crate) fn authenticate_two_leaves(
     builder: &mut CircuitBuilder,
     mut leaves: [Digest; 2],
@@ -223,7 +105,7 @@ pub(crate) fn authenticate_two_leaves(
             message.extend(word_bytes(builder, &right, 4));
             message
         });
-        leaves = blake2s_pair(builder, &input[0], &input[1]);
+        leaves = blake3_pair(builder, &input[0], &input[1]);
     }
     for (leaf, root) in leaves.iter().zip(roots) {
         for (&candidate, &expected) in leaf.iter().zip(root) {
@@ -236,7 +118,7 @@ pub(crate) fn authenticate_two_leaves(
 mod tests {
     use super::*;
     use binius_core::{verify::verify_constraints, word::Word};
-    use blake2::{Blake2s256, Digest as _};
+    use mikros_qafold::{ProtocolHash, Digest as _};
 
     fn digest_words(bytes: &[u8]) -> [Word; 8] {
         std::array::from_fn(|i| {
@@ -266,19 +148,19 @@ mod tests {
                     .map(|&word| builder.band(word, mask))
                     .collect::<Vec<_>>()
             });
-            let outputs = blake2s_pair(&mut builder, &bytes[0], &bytes[1]);
+            let outputs = blake3_pair(&mut builder, &bytes[0], &bytes[1]);
             let expected: [Digest; 2] =
                 std::array::from_fn(|_| std::array::from_fn(|_| builder.add_inout()));
             for (computed, expected) in outputs.into_iter().zip(expected) {
                 for (computed, expected) in computed.into_iter().zip(expected) {
-                    builder.assert_eq("correct BLAKE2s digest word", computed, expected);
+                    builder.assert_eq("correct BLAKE3 digest word", computed, expected);
                 }
             }
 
             let circuit = builder.build();
             let digests = data
                 .each_ref()
-                .map(|message| digest_words(&Blake2s256::digest(message)));
+                .map(|message| digest_words(&ProtocolHash::digest(message)));
             let check = |digests: [[Word; 8]; 2]| -> anyhow::Result<()> {
                 let mut witness = circuit.new_witness_filler();
                 for (lane, message) in wires.iter().zip(&data) {
@@ -309,7 +191,7 @@ mod tests {
 
     #[test]
     fn packed_compression_matches_native_circuit_with_distinct_counters() {
-        use binius_circuits::blake2s::blake2s_compress;
+        use binius_circuits::blake3::blake3_compress;
 
         let mut builder = CircuitBuilder::new();
         let states = [(); 2].map(|()| [(); 8].map(|()| builder.add_witness()));
@@ -324,19 +206,14 @@ mod tests {
                 &masked_states,
                 &masked_blocks,
                 counters,
-                final_block,
+                64, if final_block { CHUNK_END | ROOT } else { 0 },
             );
             for (lane, counter) in counters.into_iter().enumerate() {
-                let low = builder.add_constant_64(counter & 0xffff_ffff);
-                let high = builder.add_constant_64(counter >> 32);
-                let last = builder.add_constant_64(if final_block { u32::MAX.into() } else { 0 });
-                let scalar = blake2s_compress(
-                    &mut builder,
-                    &masked_states[lane],
-                    &masked_blocks[lane],
-                    low,
-                    high,
-                    last,
+                let flags = if final_block { CHUNK_END | ROOT } else { 0 };
+                let scalar = blake3_compress(
+                    &builder, masked_states[lane], masked_blocks[lane],
+                    builder.add_constant_64(counter), builder.add_constant_64(64),
+                    builder.add_constant_64(flags.into()),
                 );
                 for (actual, expected) in paired[lane].into_iter().zip(scalar) {
                     builder.assert_eq(
@@ -391,7 +268,7 @@ mod tests {
         let expected_roots = std::array::from_fn(|lane| {
             let mut digest = leaf_bytes[lane];
             for (layer, sibling) in path_bytes[lane].iter().enumerate() {
-                let mut hash = Blake2s256::new();
+                let mut hash = ProtocolHash::new();
                 hash.update(6u64.to_le_bytes());
                 hash.update(b"domain");
                 hash.update((PARENT_DOMAIN.len() as u64).to_le_bytes());
@@ -448,7 +325,7 @@ mod tests {
 
     #[test]
     fn packed_pair_reduces_word_constraints() {
-        use crate::hashes::Blake2s;
+        use crate::hashes::Blake3;
 
         fn circuit_size(length: usize, packed: bool) -> [usize; 5] {
             let mut builder = CircuitBuilder::new();
@@ -459,10 +336,10 @@ mod tests {
                     .collect::<Vec<_>>()
             });
             let digests = if packed {
-                blake2s_pair(&mut builder, &input[0], &input[1])
+                blake3_pair(&mut builder, &input[0], &input[1])
             } else {
                 input.each_ref().map(|message| {
-                    let mut hash = Blake2s::new(&builder);
+                    let mut hash = Blake3::new(&builder);
                     hash.absorb(&mut builder, message);
                     hash.finish(&mut builder)
                 })
@@ -488,7 +365,7 @@ mod tests {
             let independent = circuit_size(length, false);
             let packed = circuit_size(length, true);
             eprintln!(
-                "two {length}-byte BLAKE2s digests: {independent:?} -> {packed:?} \
+                "two {length}-byte BLAKE3 digests: {independent:?} -> {packed:?} \
                  [AND constraints, total word constraints, declared words, hidden unpadded words, value-vector length]"
             );
             assert!(packed[0] < independent[0]);
@@ -502,7 +379,7 @@ mod tests {
         let mask = builder.add_constant_64(0xff);
         let secret: [Wire; 2] = std::array::from_fn(|_| builder.add_witness());
         let [left, right] = secret.map(|wire| builder.band(wire, mask));
-        let digests = blake2s_pair(&mut builder, &[left], &[right]);
+        let digests = blake3_pair(&mut builder, &[left], &[right]);
         let expected: [Digest; 2] = std::array::from_fn(|_| [(); 8].map(|()| builder.add_inout()));
         for (computed, expected) in digests
             .into_iter()
@@ -516,7 +393,7 @@ mod tests {
         let mut expected_words = [[Word::from_u64(0); 8]; 2];
         for (lane, byte) in [142, 181].into_iter().enumerate() {
             witness[secret[lane]] = Word::from_u64(byte.into());
-            expected_words[lane] = digest_words(&Blake2s256::digest([byte]));
+            expected_words[lane] = digest_words(&ProtocolHash::digest([byte]));
             for (wire, word) in expected[lane].into_iter().zip(expected_words[lane]) {
                 witness[wire] = word;
             }

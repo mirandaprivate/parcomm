@@ -26,9 +26,9 @@ use binius_verifier::{
     reduction::{LOG_OPERANDS, log_constraint_point},
     zk_config::ZKVerifier,
 };
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 
-use crate::blake2s_word::digest_block;
+use crate::blake3_word::digest_block;
 
 type ChildVerifier = M4Verifier<StdHashSuite>;
 type TerminalVerifier = ZKVerifier<StdHashSuite>;
@@ -38,14 +38,14 @@ const INVERSE_RATE_LOG: usize = 1;
 #[derive(Clone, Copy)]
 enum RelationKind {
     Arithmetic,
-    Blake2s,
+    Blake3,
 }
 
 impl RelationKind {
     fn name(self) -> &'static str {
         match self {
             Self::Arithmetic => "binary-r1cs",
-            Self::Blake2s => "blake2s-256-64-byte",
+            Self::Blake3 => "blake3-256-64-byte",
         }
     }
 
@@ -58,9 +58,9 @@ impl RelationKind {
                 let q = (p + x) * (y + Ghash128b::ONE);
                 rows.extend([x, y, p, q].into_iter().flat_map(field_words));
             }
-            Self::Blake2s => {
+            Self::Blake3 => {
                 let message: [u8; 64] = rand::random();
-                let digest = Blake2s256::digest(message);
+                let digest = ProtocolHash::digest(message);
                 rows.extend(
                     message
                         .chunks_exact(4)
@@ -83,7 +83,7 @@ impl Relation {
     fn new(kind: RelationKind) -> Self {
         match kind {
             RelationKind::Arithmetic => Self::arithmetic(),
-            RelationKind::Blake2s => Self::blake2s(),
+            RelationKind::Blake3 => Self::blake3(),
         }
     }
 
@@ -113,12 +113,12 @@ impl Relation {
         }
     }
 
-    fn blake2s() -> Self {
+    fn blake3() -> Self {
         let builder = CircuitBuilder::new();
         let input = std::array::from_fn(|_| builder.add_witness());
         let expected = std::array::from_fn(|_| builder.add_inout());
         let digest = digest_block(&builder, &input);
-        builder.assert_eq_v("BLAKE2s-256 digest", digest, expected);
+        builder.assert_eq_v("BLAKE3-256 digest", digest, expected);
         Self {
             circuit: builder.build(),
             row_wires: input.into_iter().chain(expected).collect(),
@@ -277,7 +277,7 @@ pub(crate) fn prove_hash_with_rate(
     log_inv_rate: usize,
 ) -> BenchResult<()> {
     prove_relation(
-        RelationKind::Blake2s,
+        RelationKind::Blake3,
         log_instances,
         proof_path,
         log_inv_rate,
@@ -408,7 +408,7 @@ pub(crate) fn verify_hash_with_rate(
     log_inv_rate: usize,
 ) -> BenchResult<()> {
     verify_relation(
-        RelationKind::Blake2s,
+        RelationKind::Blake3,
         log_instances,
         proof_path,
         expected_root_hex,

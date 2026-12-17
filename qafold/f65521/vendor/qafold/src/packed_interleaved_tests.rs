@@ -424,3 +424,63 @@ fn mixed_zero_suffix_batches_preserve_dense_root_and_proof() {
             &actual.to_bytes().unwrap(), b"mixed zero suffix").unwrap();
     }
 }
+
+// Check the compact path against the original field-element callback. Include
+// a non-lane-aligned prefix, a hole, a mixed batch and a wholly absent batch.
+#[test]
+fn compact_signed_opening_preserves_commitment_and_every_proof_byte() {
+    type Digit = i8;
+    let log_n = 16;
+    let columns = 128;
+    let n = 1usize << log_n;
+    let pcs = InterleavedPcs::new(log_n, columns, 32, [7; 32], 32).unwrap();
+    let point = point(log_n);
+    for len in [0, 1, 66 * (n / columns) - 1, n] {
+        let input: Vec<_> = (0..len).map(|index| {
+            if (8..24).contains(&(index / (n / columns))) { return 0; }
+            match index % 5 {
+                0 => Digit::MIN,
+                1 => Digit::MAX,
+                2 => -1,
+                _ => index.wrapping_mul(971) as Digit,
+            }
+        }).collect();
+        let source = |i: usize| {
+            let x = input.get(i).copied().unwrap_or_default() as i64;
+            B::from_u64(x.rem_euclid(B::MODULUS as i64) as u64)
+        };
+        let reference = pcs.commit_from_fn(source).unwrap();
+        let root = reference.commitment();
+        let expected = pcs.open_from_fn(reference, &point, b"signed", source).unwrap();
+        let wire = expected.to_bytes().unwrap();
+        pcs.verify(&root, &point, expected.claimed_value, &wire, b"signed").unwrap();
+        for mode in 0..3 {
+            let mut data = pcs.commit_from_signed(&input, mode == 2).unwrap();
+            assert_eq!(root, data.commitment());
+            if mode == 1 { data.discard_tree(); }
+            let actual = pcs.open_from_signed(data, &point, b"signed", &input).unwrap();
+            assert_eq!(actual.claimed_value, expected.claimed_value);
+            assert!(actual.to_bytes().unwrap() == wire, "len {len}, mode {mode}");
+        }
+    }
+    assert!(pcs.commit_from_signed(&vec![0; n + 1], false).is_err());
+    let data = pcs.commit_from_signed(&[1], false).unwrap();
+    assert!(pcs.open_from_signed(data, &point, b"signed", &[2]).is_err());
+}
+
+#[test]
+fn signed_tile_bounds_match_dense_field_arithmetic() {
+    let log_n = 18 + LANES.ilog2() as usize;
+    let pcs = InterleavedPcs::new(log_n, 128, 32, [13; 32], 32).unwrap();
+    let rows = pcs.rows();
+    let input = vec![i8::MIN; 1 << log_n];
+    let data = SignedRows::new(&pcs, &input).unwrap();
+    let packed = F::from_coefficients([B::from_u64(
+        (i8::MIN as i64).rem_euclid(B::MODULUS as i64) as u64
+    ); LANES]);
+    let large = F::from_coefficients([B::from_u64(B::MODULUS as u64 - 1); LANES]);
+    let folded = data.fold(&[large; 128]);
+    assert!(folded.iter().all(|&x| x == F::from_u64(128) * (packed * large)));
+    let vector = crate::qafold_short_pc::TopProducts::opening_vector(&data, &vec![large; rows], 128).unwrap();
+    assert!(vector.iter().all(|&x| x == F::from_u64(rows as u64) * (packed * large)));
+}

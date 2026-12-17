@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::{
     Prime65521, ShortBaseField, full_extension::FullPrime65521Ext8 as F, packed::PackedPcs,
 };
@@ -162,7 +162,7 @@ fn run() -> Result<()> {
             "opening_queries":proof.opening_queries,
             "decide_queries":proof.decide_queries,
             "prover_ms":prover_ms, "verifier_ms":verifier_ms,
-            "proof_blake2s":hex(&Blake2s256::digest(&bytes)),
+            "proof_blake3":hex(&ProtocolHash::digest(&bytes)),
             "proof_bytes":bytes.len(), "commitment_bytes":32,
             "opening_plus_commitment_bytes":bytes.len() + 32,
             "whole_process_peak_rss_mib":peak_rss_mib,

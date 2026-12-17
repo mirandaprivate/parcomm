@@ -3,7 +3,7 @@ use mikros_qafold::{ShortBaseField, ShortFieldElement};
 use mikros_qafold::qafold_short::ShortQaCode;
 use parcomm_qafold_koalabear_8b::field::F;
 use rayon::prelude::*;
-use blake2::{Blake2s256,Digest};
+use mikros_qafold::{ProtocolHash,Digest};
 use std::time::Instant;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -51,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 output.par_chunks_mut(columns).zip(&column).for_each(|(row,value)|row[offset]=*value);
             }
         }
-        let mut hash=Blake2s256::new();
+        let mut hash=ProtocolHash::new();
         let mut bytes=[0u8;16];
         for &value in &output { <F as ShortBaseField>::write_canonical_bytes(value,&mut bytes)?;hash.update(bytes); }
         let digest=format!("{:x}",hash.finalize());
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}",serde_json::json!({"field":F::NAME,"threads":threads,"log_n":log_n,"columns":columns,
             "tile_kib":tile_kib,"mode":if tile_kib==0 {"eight-sequential-columns"}else{"eight-row-major-columns"},
             "encoding_seconds":seconds,"copy_wht_seconds":copy,"multiply_wht_seconds":multiply,
-            "codeword_blake2s":digest,"runs":1,
+            "codeword_blake3":digest,"runs":1,
             "scope":"encoding-only; excludes setup/input/hash and sequential gather/scatter; not PCS/model time"}));
     }
     Ok(())

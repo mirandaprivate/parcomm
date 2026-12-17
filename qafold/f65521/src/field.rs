@@ -21,8 +21,11 @@ impl Scalar {
         F::from_canonical_bytes(&self.0).ok_or_else(|| "noncanonical field element".into())
     }
 }
+#[inline]
 pub fn small(value: i8) -> B {
-    B::from_u64((value as i64).rem_euclid(65521) as u64)
+    // Every input magnitude is strictly smaller than the prime.
+    let x = i32::from(value);
+    B::from_u64((x + ((x >> 31) & 65521)) as u64)
 }
 pub fn lift(value: i8) -> F {
     F::from_u64(small(value).to_canonical_u64())

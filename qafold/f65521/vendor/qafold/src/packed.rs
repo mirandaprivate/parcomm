@@ -4,7 +4,7 @@
 //! Eight conjugate evaluations repair that mismatch. Their batched sumcheck ends
 //! in one native QAFold opening and its complete recursive generator Decide.
 
-use blake2::{Blake2s256, Digest};
+use crate::{ProtocolHash, Digest};
 use rand::{SeedableRng, rngs::StdRng};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -480,7 +480,7 @@ impl PackedPcs {
         value: F,
         context: &[u8],
     ) -> Result<Transcript, Error> {
-        let mut transcript = Transcript(Blake2s256::new());
+        let mut transcript = Transcript(ProtocolHash::new());
         transcript.bytes(b"mikros/qafold-f65521-ext8/packed-boolean-mle/v1");
         transcript.bytes(&self.pp.parameter_digest);
         transcript.bytes(&(self.log_n as u64).to_le_bytes());
@@ -762,7 +762,7 @@ fn mobius_in_place(values: &mut [F]) {
     }
 }
 
-struct Transcript(Blake2s256);
+struct Transcript(ProtocolHash);
 impl Transcript {
     fn bytes(&mut self, bytes: &[u8]) {
         self.0.update((bytes.len() as u64).to_le_bytes());

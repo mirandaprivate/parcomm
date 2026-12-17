@@ -111,7 +111,7 @@ fn read_statement(public: &Path) -> Result<(Vec<PublicPath>, usize)> {
         "active_compressions={}",
         paths
             .iter()
-            .map(|p| 2 * (LEAF_STEPS + p.depth) + 3 * usize::from(p.commitment.is_some()))
+            .map(|p| 2 * (LEAF_STEPS + p.depth) + 2 + 3 * usize::from(p.commitment.is_some()))
             .sum::<usize>()
     );
     let requested = paths.len();
@@ -148,7 +148,7 @@ fn rows(path: &PublicPath, witness: &PrivatePath) -> Result<Vec<[u64; 51]>> {
     let mut framed = leaf_prefix().to_vec();
     framed.extend(&witness.row);
     framed.resize(LEAF_STEPS * 128, 0);
-    let mut state = INITIAL;
+    let mut state = INITIAL.map(u64::from);
     let mut rows = Vec::with_capacity(STEPS);
     for j in 0..STEPS {
         let [mode, dir, offset] = path.schedule(j);
@@ -165,7 +165,7 @@ fn rows(path: &PublicPath, witness: &PrivatePath) -> Result<Vec<[u64; 51]>> {
         let next = native_step(state, mode, dir, offset, data);
         if j + 1 == LEAF_STEPS + path.depth {
             ensure!(
-                next.iter().flat_map(|v| v.to_le_bytes()).eq(witness.root),
+                next.iter().flat_map(|v| (*v as u32).to_le_bytes()).eq(witness.root),
                 "native Merkle reconstruction failed"
             );
         }
@@ -266,7 +266,7 @@ mod tests {
     use super::*;
     use crate::projection;
     use binius_field::{Ghash128b as F, arch::OptimalPackedB128};
-    use blake2::{Blake2s256, Digest};
+    use mikros_qafold::{ProtocolHash, Digest};
 
     #[test]
     fn valid_compressions_cannot_be_spliced_between_paths() -> Result<()> {
@@ -274,13 +274,13 @@ mod tests {
         check_layout(&step)?;
         let leaves = [vec![0x37; ROW_LEN], vec![0xc2; ROW_LEN]];
         let digests: [[u8; 32]; 2] = leaves.each_ref().map(|leaf| {
-            Blake2s256::new()
+            ProtocolHash::new()
                 .chain_update(leaf_prefix())
                 .chain_update(leaf)
                 .finalize()
                 .into()
         });
-        let root: [u8; 32] = Blake2s256::new()
+        let root: [u8; 32] = ProtocolHash::new()
             .chain_update(6u64.to_le_bytes())
             .chain_update(b"domain")
             .chain_update(28u64.to_le_bytes())

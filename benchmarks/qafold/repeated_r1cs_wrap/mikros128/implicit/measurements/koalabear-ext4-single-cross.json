@@ -1,0 +1,9 @@
+{
+  "verifier": "implicit",
+  "sha256": "cce535ae844c67a8973d894db41d9debc1cbdb3eb71aa8fda5380375038c9a61",
+  "verified": true,
+  "rejected": [
+    "corruption",
+    "value_digest"
+  ]
+}

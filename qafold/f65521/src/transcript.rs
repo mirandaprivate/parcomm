@@ -1,9 +1,9 @@
 use crate::{Result, field::*};
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use serde::Serialize;
 
 pub fn digest(bytes: &[u8]) -> [u8; 32] {
-    Blake2s256::digest(bytes).into()
+    ProtocolHash::digest(bytes).into()
 }
 pub struct Transcript {
     state: [u8; 32],
@@ -17,7 +17,7 @@ impl Transcript {
         }
     }
     pub fn bytes(&mut self, label: &[u8], bytes: &[u8]) {
-        let mut h = Blake2s256::new();
+        let mut h = ProtocolHash::new();
         h.update(self.state);
         h.update((label.len() as u64).to_le_bytes());
         h.update(label);

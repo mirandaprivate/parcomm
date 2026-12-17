@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use binius_core::Word;
-use blake2::{Blake2s256, Digest};
+use mikros_qafold::{ProtocolHash, Digest};
 use mikros_qafold::{FullPrime65521Ext8, koalabear::KoalaBearExt4};
 use opening_gadgets::{
     hidden::Private,
@@ -19,51 +19,53 @@ pub use opening_gadgets::{
 use std::time::{Duration, Instant};
 
 // Never reinterpret a v1 statement or proof with a different circuit.
+// Only mikros128/prepare.py installs the versioned packed-control headers.
+const _: () = assert!(!opening_gadgets::PACKED_CONTROL_V8);
 const PROTOCOL: (&str, &[u8; 8], &[u8]) = if cfg!(feature = "outer-grouped-products") {
     (
         "parcomm-matrix-outer-v7",
-        b"PCOUT007",
+        b"PCB3V007",
         b"ParComm/M4/collection-v4/outer-matrix/v7",
     )
 } else if cfg!(feature = "outer-paired-operations") {
     (
         "parcomm-matrix-outer-v6",
-        b"PCOUT006",
+        b"PCB3V006",
         b"ParComm/M4/collection-v4/outer-matrix/v6",
     )
 } else if cfg!(feature = "outer-projected-wiring") {
     (
         "parcomm-matrix-outer-v5",
-        b"PCOUT005",
+        b"PCB3V005",
         b"ParComm/M4/collection-v4/outer-matrix/v5",
     )
 } else if cfg!(feature = "outer-shared-projections") {
     (
         "parcomm-matrix-outer-v4",
-        b"PCOUT004",
+        b"PCB3V004",
         b"ParComm/M4/collection-v4/outer-matrix/v4",
     )
 } else if cfg!(feature = "outer-dot-blocks") {
     (
         "parcomm-matrix-outer-v3",
-        b"PCOUT003",
+        b"PCB3V003",
         b"ParComm/M4/collection-v4/outer-matrix/v3",
     )
 } else if cfg!(feature = "outer-folded-products") {
     (
         "parcomm-matrix-outer-v2",
-        b"PCOUT002",
+        b"PCB3V002",
         b"ParComm/M4/collection-v4/outer-matrix/v2",
     )
 } else {
     (
         "parcomm-matrix-outer-v1",
-        b"PCOUT001",
+        b"PCB3V001",
         b"ParComm/M4/collection-v4/outer-matrix/v1",
     )
 };
 pub const BACKEND: &str = PROTOCOL.0;
-/// BLAKE2s compression, extension multiplication, base-field addition.
+/// BLAKE3 compression, extension multiplication, base-field addition.
 pub const BATCH_LOGS: [u8; 3] = [14, 14, 16];
 pub const DOT_BATCH_LOG: usize = 10;
 const MAGIC: &[u8; 8] = PROTOCOL.1;
@@ -121,7 +123,7 @@ pub struct OuterVerifier {
 impl Statement {
     pub fn new(prior: Prior, expected: Expected) -> Result<Self> {
         prior.geometry()?;
-        let mut h = Blake2s256::new();
+        let mut h = ProtocolHash::new();
         h.update(PROTOCOL.2);
         h.update(MAGIC);
         h.update(BATCH_LOGS);

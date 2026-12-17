@@ -137,6 +137,12 @@ pub struct Committed {
     interleaved: Option<InterleavedData>,
 }
 impl Committed {
+    /// Retain at most this many bytes of the interleaved tree's digests.
+    /// Commit and opening workspace are separate from the retained budget.
+    pub fn retain_native_tree_bytes(&mut self, limit: usize) -> Result<usize> {
+        let data = self.interleaved.as_mut().ok_or("native tree cache requires interleaving")?;
+        Ok(data.retain_tree_bytes(limit))
+    }
     pub fn values(&self) -> &[i8] {
         &self.values
     }
@@ -293,9 +299,7 @@ impl Parameters {
     }
     fn commit_interleaved(&self, values: Vec<i8>, full_recompute: bool) -> Result<Committed> {
         let pcs = self.interleaved.as_ref().ok_or("full-recompute requires an interleaved commitment")?;
-        let source = |index| small(values.get(index).copied().unwrap_or(0));
-        let data = if full_recompute { pcs.commit_full_recomputed_from_fn(source)? }
-            else { pcs.commit_from_fn(source)? };
+        let data = pcs.commit_from_signed(&values, full_recompute)?;
         let statement = Commitment { version: 3, config: self.config.clone(),
             shapes: self.layout.shapes.clone(), parameter_digest: self.parameter_digest(),
             roots: vec![data.commitment().root] };
@@ -385,8 +389,7 @@ impl Parameters {
         let native_values = committed.values;
         let (actual, wire, timings, folding_ms, binding_ms) = if let Some(pcs) = &self.interleaved {
             let data = committed.interleaved.ok_or("missing interleaved prover state")?;
-            let opened = pcs.open_from_fn(data, &terminal.point_msb, &context,
-                |index| small(native_values.get(index).copied().unwrap_or(0)))?;
+            let opened = pcs.open_from_signed(data, &terminal.point_msb, &context, &native_values)?;
             let wire = opened.to_bytes()?;
             (opened.claimed_value, wire, opened.timings, 0.0, 0.0)
         } else if committed.statement.roots.len() > 1 {
@@ -631,10 +634,17 @@ mod tests {
             let values = params.layout.encode(&[vec![2; 15]]).unwrap();
             let claims = tbv::evaluate_claims(&params.layout, &values, &points).unwrap();
             let old_statement = previous.commit(values.clone()).unwrap().statement;
-            let committed = params.commit_recomputed(values).unwrap();
+            let committed = params.commit_recomputed(values.clone()).unwrap();
             let statement = committed.statement.clone();
             let (proof, _) = params.prove(committed, &claims).unwrap();
             params.verify(&statement, &claims, &proof).unwrap();
+            // Keep only the top four levels. Opening must recover the same
+            // paths and the same merged proof, even when all rows are queried.
+            let mut capped = params.commit(values).unwrap();
+            assert_eq!(capped.retain_native_tree_bytes(512).unwrap(), 15 * 32);
+            assert_eq!(capped.statement, statement);
+            let (capped_proof, _) = params.prove(capped, &claims).unwrap();
+            assert_eq!(capped_proof.to_bytes().unwrap(), proof.to_bytes().unwrap());
             assert!(previous.verify(&old_statement, &claims, &proof).is_err());
             let mut altered = statement.clone();
             altered.config.merged_switches = 3 - merged_switches;
