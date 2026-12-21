@@ -1,6 +1,6 @@
+//! SmartPC commitments and proofs for the tensor basis vector reduction.
+
 use ark_crypto_primitives::sponge::Absorb;
-/// Implement the Proof for TBV reduction
-///
 use ark_ff::{PrimeField, Zero};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_std::{test_rng, UniformRand};

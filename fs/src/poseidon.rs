@@ -79,6 +79,11 @@ where
         Ok(Self::new(poseidon_config))
     }
 
+    /// Exact native parameters for transcript-compatible verifier circuits.
+    pub fn config(&self) -> &PoseidonConfig<F> {
+        &self.poseidon_config
+    }
+
     /// Generate recommended Poseidon configuration
     fn gen_config_with_recommended_params() -> Result<PoseidonConfig<F>, Box<dyn std::error::Error>>
     {

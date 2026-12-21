@@ -1,15 +1,32 @@
 # Source and measurement provenance
 
-Additional FlashProve, Hyrax and EO component results have reproducible source
-entry points under `benchmarks/`. Their result-to-source mapping, historical
-hashes, measurement boundaries and portable validation commands are documented
-in [benchmarks/README.md](benchmarks/README.md). Their arithmetic is preserved
-from the measured snapshots; artifact preparation does not rerun model timings.
+## Section 6
 
-- Jolt ParComm remains in the repository's original root workspace. The
-  eight reference logs are copied verbatim from the project root. The original
-  four Jolt logs contain the historical command and acceptance marker; no new
-  model timings are claimed by this packaging operation.
+The [paired records](results/reference/section6/measurements.json) describe
+the 2026-12-18 CPU measurements. The [measurement guide](results/reference/README.md)
+specifies the accounting and the scope of the public evidence. Large proof
+bundles, machine logs and weights stay outside this repository. Testing this
+source layout on generated inputs produces fresh proofs. It does not repeat
+the model timings.
+
+The [Cargo targets](README.md#tests-and-builds) use the Dory workspace,
+two field-specific QAFold crates and a standalone [outer workspace](benchmarks/qafold_zk/README.md).
+The latter includes adapted verifier modules and uses the
+[prepared Binius64 sources](third_party/binius64/README.md). The shared
+capacity, shape and opening code is indexed in [IMPLEMENTATION.md](IMPLEMENTATION.md).
+The [historical component source records](benchmarks/source-origin.json)
+identify the original benchmark snapshots. Their source paths and file
+hashes predate the current layout and formatting.
+
+## Historical measurements and dependencies
+
+The [previous comparison](results/reference/legacy-summary.md) uses
+Jolt log tables and the public-metadata QAFold records. The distributed
+Jolt logs replace absolute server home prefixes with `$HOME`. The historical QAFold
+logs use repository-relative paths for source measurements and omit the
+account name in scratch paths. Timing fields
+and verification markers are unchanged.
+
 - The Jolt model logs used a local source override on the benchmark server. That
   source snapshot is included in `third_party/jolt/`. Its downloaded archive
   SHA256 is `b26d6172875b7ac6323161817d626e485164eb03eacf219ea745a3a0fdf20c80`.
@@ -20,16 +37,15 @@ from the measured snapshots; artifact preparation does not rerun model timings.
   These required customized sources are bundled under `third_party/`. Public
   registry packages are resolved by Cargo.lock and downloaded by Cargo; optional
   local vendor mirrors are excluded from Git.
-- Artifact-only packaging changes replace Git dependency resolution with local
+- The original artifact packaging changes replace Git dependency resolution with local
   paths, preserve the project's patched ark-ec in both arkworks workspaces, and
-  regenerate the lockfile for those path identities. No Rust implementation
-  files are changed. The original local and server lockfiles are retained under
-  `validation/` and `third_party/` respectively.
-- QAFold sources are copied from `qafold/model_encoding_20261108`, with each
-  file verified against its frozen manifest. The KoalaBear source is the same
-  implementation used in the prior optimized 70B 16-bit run. The preserved
-  source manifests are in `results/reference/`; their original paths refer to
-  the historical experiments, not the artifact layout.
+  regenerate the lockfile for those path identities. The original
+  [local lockfile](third_party/original-jolt-Cargo.lock) and
+  [server lockfile](third_party/server-Cargo.lock) preserve the two dependency snapshots.
+- The historical QAFold sources originated in `qafold/model_encoding_20261108`.
+  The [original manifest](results/reference/qafold-source-sha256.json)
+  and [70B 16-bit manifest](results/reference/70b16-source-sha256.json)
+  use the frozen experiment paths.
 - QAFold 8B8/8B16/70B8 measurements come from the November 8 model sweep;
   70B16 comes from the preceding November 8 encoding optimization experiment.
   All four are low-memory, single-invocation, CPU-only runs. Full measurement
@@ -41,8 +57,6 @@ from the measured snapshots; artifact preparation does not rerun model timings.
   `-C target-cpu=native` and Rust 1.95. Artifact local validation uses Rust
   1.97.1 for QAFold and nightly-2026-03-21 for Jolt.
 
-Git identifies the distributed source, with Cargo lockfiles and vendor checksums. Historical
-experiment directories, maintenance backups and build caches are excluded by
-.gitignore and remain local evidence. Original tracked auxiliary files, including
-the GPU workspace, remain in the repository; the supported reproduction entry
-point runs CPU implementations only. No model weights or credentials are added.
+Git identifies the distributed source. Historical experiment directories,
+maintenance backups, GPU prototypes, registry mirrors and build caches
+remain local. The supported reproduction commands use CPUs.

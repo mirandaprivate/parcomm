@@ -1,3 +1,5 @@
+//! Even-odd folds and little-endian bit decomposition for bucketed vectors.
+
 use crate::MyInt;
 use ark_ff::PrimeField;
 use rayon::prelude::*;
@@ -45,37 +47,34 @@ pub fn eo_fold_myint_to_field_with_par<F: PrimeField>(
     out: &mut [F],
     parallel: bool,
 ) {
-    let len = a.len();
-    let half = (len + 1) / 2;
+    let half = a.len().div_ceil(2);
     assert!(out.len() >= half, "output buffer too small");
 
-    let tmp: Vec<F> = if parallel {
-        (0..half)
-            .into_par_iter()
-            .map(|i| {
-                let even = myint_to_field::<F>(a.get(2 * i).copied().unwrap_or(0));
-                let odd = myint_to_field::<F>(a.get(2 * i + 1).copied().unwrap_or(0));
-                even + z * odd
-            })
-            .collect()
+    if parallel {
+        out[..half]
+            .par_iter_mut()
+            .zip(a.par_chunks(2))
+            .for_each(|(dst, pair)| {
+                *dst = fold_integer_pair(pair, z);
+            });
     } else {
-        (0..half)
-            .map(|i| {
-                let even = myint_to_field::<F>(a.get(2 * i).copied().unwrap_or(0));
-                let odd = myint_to_field::<F>(a.get(2 * i + 1).copied().unwrap_or(0));
-                even + z * odd
-            })
-            .collect()
-    };
-    out[..half].copy_from_slice(&tmp);
+        for (dst, pair) in out.iter_mut().zip(a.chunks(2)) {
+            *dst = fold_integer_pair(pair, z);
+        }
+    }
 }
 
-/// Iteratively fold a MyInt slice into a scalor using logarithmic numbers of z
-/// The first round use eo_fold_myint_to_field to fold the myint slice into a field slice,
-/// Then iteratively use eo_fold_in_place to fold the field slice into a field scalar.
+/// An odd-length input has a final pair with a zero right coordinate.
+#[inline]
+fn fold_integer_pair<F: PrimeField>(pair: &[MyInt], z: F) -> F {
+    let even = myint_to_field::<F>(pair[0]);
+    let odd = myint_to_field::<F>(pair.get(1).copied().unwrap_or(0));
+    even + z * odd
+}
+
+/// Fold signed coefficients with one challenge per level, starting at the low bit.
 pub fn eo_fold_iterative_myint_to_field<F: PrimeField>(a: &[MyInt], x_vec: Vec<F>) -> F {
     let len = a.len();
-    let half = (len + 1) / 2;
     let log_len = len.next_power_of_two().ilog2() as usize;
 
     if log_len == 0 {
@@ -87,23 +86,19 @@ pub fn eo_fold_iterative_myint_to_field<F: PrimeField>(a: &[MyInt], x_vec: Vec<F
         panic!("x_vec length must be equal to log_len");
     }
 
-    // Allocate once; contents will be overwritten before read.
-    let mut buffer: Vec<F> = Vec::with_capacity(half);
-    // SAFETY: We immediately set len to half and fill every slot before reading.
-    unsafe {
-        buffer.set_len(half);
-    }
-    let mut out: &mut [F] = &mut buffer[..];
-    eo_fold_myint_to_field(a, x_vec[0], out);
-
-    for i in 1..log_len {
-        out = eo_fold_in_place(out, x_vec[i]);
+    // Rayon collects initialized field elements in the original pair order.
+    let mut buffer: Vec<F> = a
+        .par_chunks(2)
+        .map(|pair| fold_integer_pair(pair, x_vec[0]))
+        .collect();
+    let mut out = buffer.as_mut_slice();
+    for &challenge in &x_vec[1..] {
+        out = eo_fold_in_place(out, challenge);
     }
     out[0]
 }
 
-/// Convert a int k to its Least endian representation in total total_bits bits
-/// Padding with zeros if necessary
+/// Decompose the low bits of an integer in little-endian order.
 pub fn int_to_least_endian_bits(k: usize, total_bits: usize) -> Vec<bool> {
     let mut bits = Vec::with_capacity(total_bits);
     for i in 0..total_bits {
@@ -197,6 +192,27 @@ mod tests {
         assert_eq!(out[1], Fr::from(5) + z * Fr::from(7));
         // last odd partner missing -> treated as 0
         assert_eq!(out[2], Fr::from(9));
+    }
+
+    #[test]
+    fn signed_first_fold_matches_in_both_modes_and_preserves_output_tail() {
+        let z = Fr::from(3u64);
+        let sentinel = Fr::from(99u64);
+        for parallel in [false, true] {
+            let mut out = [sentinel; 3];
+            eo_fold_myint_to_field_with_par(&[], z, &mut out, parallel);
+            assert_eq!(out, [sentinel; 3]);
+            eo_fold_myint_to_field_with_par(&[-1, 2, -3], z, &mut out, parallel);
+            assert_eq!(out, [Fr::from(5u64), -Fr::from(3u64), sentinel]);
+        }
+        assert_eq!(
+            eo_fold_iterative_myint_to_field::<Fr>(&[], vec![]),
+            Fr::zero()
+        );
+        assert_eq!(
+            eo_fold_iterative_myint_to_field(&[-1, 2, -3], vec![z, Fr::from(2u64)]),
+            -Fr::from(1u64)
+        );
     }
 
     #[test]

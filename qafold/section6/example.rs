@@ -4,7 +4,7 @@ use pc::{
     Commitment, Config, HiddenCapacity, Parameters, Result,
     field::{B, F, ShortBaseField, ShortFieldElement},
     layout::Shape,
-    section6::{Certificate, Model, Opening, Salts},
+    section6::{Certificate, Model, Opening, RegistrationOpening, Salts},
     tbv::{self, Claim},
     transcript::Transcript,
 };
@@ -72,10 +72,30 @@ fn verify(dir: &Path) -> Result<()> {
     let model = Model::restore(pp, capacity, statement, certificate)?;
     let restore = start.elapsed().as_secs_f64() - model.aux_setup_seconds();
     let start = Instant::now();
+    let registration = RegistrationOpening::from_bytes(&fs::read(dir.join("registration.bin"))?)?;
+    let reg_public: Value = read_json(dir.join("registration_public.json"))?;
+    if model.registration_statement()? != reg_public {
+        return Err("registration statement does not match model".into());
+    }
+    model.verify_registration(&registration)?;
     let opening = Opening::from_bytes(&fs::read(dir.join("opening.bin"))?)?;
     let expected = model.bind_claims(&claims, opening.claim_salts())?;
     let public: Value = read_json(dir.join("public.json"))?;
-    if model.public_statement(&expected) != public {
+    let mut trusted: Value = read_json(dir.join("prior.json"))?;
+    let inputs: Value = read_json(dir.join("expected.json"))?;
+    if inputs != serde_json::to_value(expected)? {
+        return Err("unexpected claim commitments".into());
+    }
+    let fields = trusted.as_object_mut().ok_or("invalid prior record")?;
+    if fields
+        .insert("points".into(), inputs["points"].clone())
+        .is_some()
+        || fields
+            .insert("values".into(), inputs["values"].clone())
+            .is_some()
+        || trusted != public
+        || model.public_statement(&expected) != public
+    {
         return Err("public statement does not match model and claims".into());
     }
     let profile = model.verify_bound(&expected, &opening)?;
@@ -89,11 +109,14 @@ fn verify(dir: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
+    run(std::env::args().skip(1))
+}
+
+pub fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let action = args.next().unwrap_or_default();
     if matches!(action.as_str(), "" | "help" | "--help") {
         println!("{SCOPE}. Keep the entire output directory private. Set RAYON_NUM_THREADS for each process.
-section6 demo [--aux-interleave-log LOG] [--native-tree-cache-mib MIB] --output NEW_DIR
+section6 demo [--reuse-model PRIVATE_DIR | --aux-interleave-log LOG] [--native-tree-cache-mib MIB] --output NEW_DIR
 section6 prove --description JSON --hidden-capacity JSON --input BVA_OR_- [--config JSON] [--aux-interleave-log LOG] [--native-tree-cache-mib MIB] --output NEW_DIR
 section6 verify --output DIR");
         return Ok(());
@@ -126,6 +149,13 @@ section6 verify --output DIR");
             .transpose()?
             .map(|mib| mib.checked_mul(1 << 20).ok_or("tree cache limit overflow"))
             .transpose()?
+    };
+    let reuse = if action == "demo" && aux_log.is_none() {
+        options
+            .remove("--reuse-model")
+            .map(std::path::PathBuf::from)
+    } else {
+        None
     };
     let (shapes, capacity, input) = match action.as_str() {
         "verify" if options.is_empty() => return verify(dir),
@@ -223,13 +253,35 @@ section6 verify --output DIR");
     let statement = committed.statement.clone();
     let commit = start.elapsed().as_secs_f64();
     let start = Instant::now();
-    let (model, certificate) =
-        Model::issue_with_interleave(pp, capacity, statement.clone(), Salts::random(), aux_log)?;
+    let (model, certificate) = if let Some(src) = &reuse {
+        let cert: Certificate = read_json(src.join("certificate.json"))?;
+        let model = Model::restore(pp, capacity, statement.clone(), cert.clone())?;
+        (model, cert)
+    } else {
+        Model::issue_with_interleave(pp, capacity, statement.clone(), Salts::random(), aux_log)?
+    };
     let issue = start.elapsed().as_secs_f64() - model.aux_setup_seconds();
+    let reg_start = Instant::now();
+    let registration = if let Some(src) = &reuse {
+        let reg = RegistrationOpening::from_bytes(&fs::read(src.join("registration.bin"))?)?;
+        model.verify_registration(&reg)?;
+        reg
+    } else {
+        model.prove_registration()?
+    };
+    let reg_wire = registration.to_bytes()?;
+    let reg_seconds = reg_start.elapsed().as_secs_f64();
+    let (reg_public, reg_private) = model.registration_records(&registration)?;
     let start = Instant::now();
     let mut t = Transcript::new();
     t.object(b"parcomm/section6/benchmark-points", &statement)?;
+    let mut boundary = [F::zero(), -F::one()].into_iter();
     let mut coordinate = |label: &[u8]| loop {
+        if reuse.is_some() {
+            if let Some(value) = boundary.next() {
+                break value;
+            }
+        }
         let value = t.nonzero(label);
         if value != -F::one() {
             break value;
@@ -250,11 +302,27 @@ section6 verify --output DIR");
         .collect::<Vec<_>>();
     let claims = tbv::evaluate_claims(&layout, committed.values(), &points)?;
     let claim_seconds = start.elapsed().as_secs_f64();
+    // Simulate the application supplying trusted inputs independently of
+    // the proof. This duplicate commitment is timed outside the prover.
     let start = Instant::now();
-    let (opening, profile) = model.prove(committed, &claims, Salts::random())?;
+    let claim_salts = Salts::random();
+    let expected = model.bind_claims(&claims, &claim_salts)?;
+    let trusted = model.public_statement(&expected);
+    let mut prior = trusted.clone();
+    let fields = prior.as_object_mut().ok_or("invalid Section 6 statement")?;
+    fields.remove("points");
+    fields.remove("values");
+    let expected_seconds = start.elapsed().as_secs_f64();
+    fs::write(dir.join("prior.json"), serde_json::to_vec(&prior)?)?;
+    fs::write(dir.join("expected.json"), serde_json::to_vec(&expected)?)?;
+    let start = Instant::now();
+    let (opening, profile) = model.prove(committed, &claims, claim_salts)?;
     let wire = opening.to_bytes()?;
     let prove = start.elapsed().as_secs_f64();
     let (public, private) = model.circuit_records(&opening);
+    if trusted != public {
+        return Err("opening does not match trusted inputs".into());
+    }
     fs::write(dir.join("public.json"), serde_json::to_vec(&public)?)?;
     fs::write(dir.join("private.json"), serde_json::to_vec(&private)?)?;
     fs::write(dir.join("large.bin"), opening.large.to_bytes()?)?;
@@ -270,12 +338,25 @@ section6 verify --output DIR");
         dir.join("certificate.json"),
         serde_json::to_vec(&certificate)?,
     )?;
+    fs::write(
+        dir.join("registration_public.json"),
+        serde_json::to_vec(&reg_public)?,
+    )?;
+    fs::write(
+        dir.join("registration_private.json"),
+        serde_json::to_vec(&reg_private)?,
+    )?;
+    fs::write(dir.join("registration_small.bin"), &registration.small)?;
+    fs::write(dir.join("registration.bin"), &reg_wire)?;
     fs::write(dir.join("opening.bin"), &wire)?;
     let record = json!({
         "scope": SCOPE, "threads": rayon::current_num_threads(), "setup_seconds": setup + model.aux_setup_seconds(), "aux_setup_seconds": model.aux_setup_seconds(),
         "input_seconds": input_seconds, "claim_generation_seconds": claim_seconds,
         "native_tree_cache_limit_bytes": tree_limit, "native_tree_cached_bytes": retained,
         "commit_seconds": commit, "certificate_issue_seconds": issue,
+        "registration_prove_seconds": if reuse.is_none() {reg_seconds} else {0.0},
+        "registration_reuse_seconds": if reuse.is_some() {reg_seconds} else {0.0},
+        "expected_inputs_seconds": expected_seconds, "registration_bytes": reg_wire.len(),
         "opening_with_serialization_seconds": prove, "total_prover_seconds": commit + issue + prove,
         "opening_bytes": wire.len(), "large_proof_bytes": opening.large.to_bytes()?.len(),
         "small_proof_bytes": opening.small.len(),"aux_interleave_log":public["aux_interleave_log"],"aux_pcs":"direct-rs-ligero","aux_code_switches":0, "profile": profile,

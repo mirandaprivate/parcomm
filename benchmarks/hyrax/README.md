@@ -33,6 +33,11 @@ into one opening while a differently sized matrix has a separate opening. Tests
 include boundary padding and negative checks for corrupt proof, wrong point and
 changed constituent commitment. Both independently replay without input weights.
 
-Use Rust 1.95 (already installed on the server); the server default Rust 1.88 is
-older than the locked enum-ordinalize dependency requires. Native root repository
-files and previous experiment results remain unchanged.
+## Reproduction
+
+The [standalone benchmark driver](../README.md) uses Rust 1.95 for the
+pinned Hyrax snapshot. Run these commands from the repository root.
+
+```bash
+python3 benchmarks/run.py hyrax smoke --output runs/hyrax-smoke
+```

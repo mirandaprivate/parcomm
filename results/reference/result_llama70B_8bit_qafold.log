@@ -6,7 +6,7 @@ Scope: public shape/point/value; full verification; no zero-knowledge wrapper or
 16-bit input, where applicable: BF16 raw bit patterns.
 Timing: prover = commit + opening/serialization; setup, input and claims are separate.
 All codeword/Merkle reconstruction remains in prover time.
-source_measurement = C:\Users\miranda\git\parcomm\qafold\model_encoding_20261108\evidence\logs\measurements.json
+source_measurement = qafold/model_encoding_20261108/evidence/logs/measurements.json
 source_record = 70b8-recompute
 
 prover_seconds = 199.537174759
@@ -95,15 +95,15 @@ proof_bytes = 81645677
   "/usr/bin/time",
   "-v",
   "-o",
-  "/dev/shm/mscong1-parcomm-model-encoding-20261108/logs/70b8-recompute-resources.log",
-  "/dev/shm/mscong1-parcomm-model-encoding-20261108/target-f65521/release/parcomm-qafold",
+  "/dev/shm/parcomm-model-encoding-20261108/logs/70b8-recompute-resources.log",
+  "/dev/shm/parcomm-model-encoding-20261108/target-f65521/release/parcomm-qafold",
   "prove",
   "--description",
-  "/dev/shm/mscong1-parcomm-model-encoding-20261108/logs/70b8-description.json",
+  "/dev/shm/parcomm-model-encoding-20261108/logs/70b8-description.json",
   "--input",
   "-",
   "--output",
-  "/dev/shm/mscong1-parcomm-model-encoding-20261108/bundles/70b8-recompute",
+  "/dev/shm/parcomm-model-encoding-20261108/bundles/70b8-recompute",
   "--threads",
   "48",
   "--chunk-log",
@@ -116,7 +116,7 @@ proof_bytes = 81645677
 
 
 === Original process resource log ===
-	Command being timed: "/dev/shm/mscong1-parcomm-model-encoding-20261108/target-f65521/release/parcomm-qafold prove --description /dev/shm/mscong1-parcomm-model-encoding-20261108/logs/70b8-description.json --input - --output /dev/shm/mscong1-parcomm-model-encoding-20261108/bundles/70b8-recompute --threads 48 --chunk-log 30 --packed-log 6 --cache-mode recompute"
+	Command being timed: "/dev/shm/parcomm-model-encoding-20261108/target-f65521/release/parcomm-qafold prove --description /dev/shm/parcomm-model-encoding-20261108/logs/70b8-description.json --input - --output /dev/shm/parcomm-model-encoding-20261108/bundles/70b8-recompute --threads 48 --chunk-log 30 --packed-log 6 --cache-mode recompute"
 	User time (seconds): 7730.10
 	System time (seconds): 326.92
 	Percent of CPU this job got: 1306%

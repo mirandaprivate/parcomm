@@ -1,46 +1,115 @@
-# Evaluation guide
+# Evaluating ParComm
 
-## What reviewers can evaluate
+The artifact tests a commitment to a collection of parameter matrices and
+one multipoint opening. The main [Section 6 table](results/summary.md)
+covers ParComm with Jolt/Dory and ParComm with wrapped QAFold. Model
+inference is outside the experiment. Use the [implementation map](IMPLEMENTATION.md)
+to locate the corresponding protocol stages.
 
-1. Build both CPU backends from the supplied source and locked dependencies.
-2. Run small generated end-to-end examples without model access.
-3. Run correctness/tamper tests for the included protocols.
-4. Inspect eight archived model results without rerunning expensive experiments.
-5. Reproduce one model experiment per invocation with separately supplied weights.
+## 1. Recompute the tables
 
-The executable instructions are in README.md. There are no required server
-accounts, fixed server paths, scheduled jobs or GPU drivers. Python and Rust
-toolchains must be installed before building. A normal clone downloads locked
-registry dependencies on its first build; offline mirrors are optional local files.
+From the repository root, run the following with Python 3.10 or newer.
+The check uses only the standard library and leaves the tables unchanged.
 
-## Evidence map
+```bash
+python3 scripts/summarize.py --check
+```
 
-| Claim | Evidence | Acceptance criterion |
-|---|---|---|
-| Jolt end-to-end implementation executes | `scripts/run.py smoke --backend jolt ...` | SECTION6_E2E_VERIFIED marker and exit 0 |
-| Small-field complete public flow executes | QAFold smoke commands, for both fields | result/verification verified=true; all roots authenticated; one native opening |
-| Reconstruction preserves correctness | QAFold test command | Byte-equivalence and negative tests pass |
-| Optional local mirrors support offline builds | `validation/offline-resolution.json` | Historical check: all three manifests resolved offline with local mirrors; mirrors are not tracked |
-| Reported model measurements are retained | `results/reference/`, summary script | Eight successful records, separate backend/timing interpretation |
-| Distribution is reproducible | Git revision, lockfiles and vendor checksums | Offline locked resolution and smoke tests pass |
+A successful check validates the published measurement checksum, matching
+inputs, verification flags and results of the arithmetic for all eight
+Section 6 rows. It also checks the [historical tables](results/reference/legacy-summary.md)
+separately. The records are sufficient to recompute the tables. The next
+step generates new proofs and runs the verifiers.
 
-## Expected cost
+## 2. Verify small examples without weights
 
-Building from scratch takes minutes to tens of minutes depending on CPU and
-filesystem, and requires additional disk space beyond the source archive. Smoke
-proofs are small; correctness tests should not require large model memory.
-For full models, input conversion is a significant part of wall time. On the
-reference server QAFold low-memory prover times were about 41 s, 72 s, 200 s and
-352 s for 8B8, 8B16, 70B8 and 70B16. These exclude setup, input conversion and
-claim generation. Total QAFold process times were about 94 s, 163 s, 617 s and
-1176 s respectively. Model runs should be sequential and must fit host memory.
+Follow the [quick start](README.md#quick-start) to install the two pinned
+Rust toolchains. Run the paired example on x86-64 Linux or WSL2 with GNU
+time at `/usr/bin/time`.
 
-## Limits of the evidence
+```bash
+cargo bench --bench parcomm
+```
 
-Reference model results are historical individual measurements, not an average
-or confidence interval. Packaging smoke tests do not reproduce full-model
-performance. The Jolt snapshot was obtained from the actual server override;
-its relation to the private Git revision cannot be verified from missing Git
-metadata. QAFold currently exposes shape/point/value and does not establish the
-zero-knowledge hiding properties of the Jolt path. No neural inference is proven.
-No artifact-evaluation badge or conference acceptance is claimed.
+This exercises a small generated Dory example and an F65521 QAFold opening
+with registration and the outer ZK proof. To exercise KoalaBear separately,
+run `cargo bench --bench qafold -- smoke16`. These inputs test the protocol
+and do not measure a Llama workload.
+
+The command prints the private run directory. Inspect the following files
+inside each backend's subdirectory.
+
+| Check | Evidence |
+|---|---|
+| Completed run | `status.txt` contains `success`, `metrics.json` contains `"verified": true` |
+| Dory proof and serialization round trip | `run.log` contains `verified_marker=SECTION6_E2E_VERIFIED` |
+| QAFold inner verification | `native-verify.log` |
+| Outer registration and opening | `public/registration.bin` and `public/opening.bin` |
+| Separate verification timings | `verify-registration.log` and `verify.log` |
+| Joint check against the application records | `verify-registered.log` reports `registration_verified`, `verified` and `zk` |
+
+Keep the output directory private. The application records in the example
+are local test fixtures. A deployed verifier must obtain
+[authenticated statements](qafold/section6/README.md#what-a-verifier-needs-to-trust)
+from the application.
+
+## 3. Reproduce the model workloads
+
+Obtain the checkpoints separately and follow the
+[input directory conventions](README.md#benchmark-prepared-model-inputs).
+The default data root is `../model-data`. To use a different disk, set
+`PARCOMM_DATA` to the parent directory of the four cases once.
+W8A8 uses signed bytes. BF16 preserves the original bit patterns as
+signed 16-bit words.
+
+```bash
+cargo bench --bench parcomm -- all
+```
+
+This runs Dory followed by wrapped QAFold for each case, sequentially,
+once per backend with 64 prover threads. Replace `all` by one case below
+to run a single pair. Select `dory` or `qafold` in place of `parcomm` for
+just one backend. The separate `qafold_public` target uses public metadata.
+
+| Case | Model | Matrix slots | Logical capacity | Packed log | Terminal log | Auxiliary interleave log |
+|---|---|---:|---:|---:|---:|---:|
+| `8b8` | 8B 8-bit | 512 | 2^34 | 4 | 10 | 7 |
+| `8b16` | 8B 16-bit | 512 | 2^34 | 4 | 11 | 7 |
+| `70b8` | 70B 8-bit | 1,024 | 2^37 | 6 | 13 | 8 |
+| `70b16` | 70B 16-bit | 1,024 | 2^37 | 6 | 14 | 7 |
+
+The last three columns apply to wrapped QAFold. The large opening
+has two code switches. [Dory capacities](benchmarks/dory/README.md#capacity)
+bound the bucket count separately. The 8B dense BVA has logical length
+2^33 within the public capacity of 2^34.
+
+When streaming raw checkpoints, the [Dory preflight](benchmarks/dory/benches/experiment_llama70B_8bit.rs)
+requires 40, 64, 320 and 320 GiB of available memory in table order.
+The reference runs peaked at 37.3 GiB for 8B and 265.5 GiB for 70B.
+A prepared 70B BF16 stream occupies about 132 GiB on disk.
+
+## 4. Interpret the measurements
+
+Each `metrics.json` reports commit, open, total prover, setup and verifier
+seconds, proof KiB and peak RSS in GiB. Setup, input preparation and claim
+generation are excluded from prover and verifier times.
+[Reference definitions](results/reference/README.md) describe the differences
+between first use and opening an already registered model.
+
+Dory verifies the decoded proof in process. Wrapped QAFold includes native
+registration and both outer proving stages. Proof size sums the two public
+proof files. Verification sums two independent single-threaded checks with
+reading and decoding. The additional joint check binds both proofs to the
+application records and is excluded from the timing. QAFold peak RSS is
+the maximum across native proving, registration wrapping and opening wrapping.
+
+The [stage commands](benchmarks/qafold_zk/README.md#local-end-to-end-check)
+and the [advanced Python runner](scripts/run.py) remain available for
+custom inputs or individual checks. The Python runner uses `qafold-zk`
+for the wrapper and `qafold` for the public experiment.
+
+Each reference row is one observation on a shared server. Contention,
+especially during the 70B 16-bit Dory commitment, affects timing. Compare
+the input profiles, phase accounting and verification outcomes before
+interpreting timing differences. See [provenance](PROVENANCE.md) and
+[licenses](LICENSES.md) for the bundled sources and model exclusions.

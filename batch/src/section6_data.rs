@@ -180,6 +180,161 @@ mod bucket_sizes_rle {
     }
 }
 
+/// Public fixed-capacity configuration shared with the verifier.
+///
+/// Only these upper bounds appear in public statements; the realized matrix
+/// count `t`, bucket count `T`, occupied BVA length `K`, bucket sizes `{k_j}`,
+/// and exact matrix dimensions remain private.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Section6PublicCapacity {
+    /// Public upper bound `t_hat` on the active matrix count (`1 <= t <= max_matrices <= 2^d`).
+    pub max_matrices: usize,
+    /// Public upper bound `T_hat` on the active bucket count (`1 <= T <= max_buckets`).
+    pub max_buckets: usize,
+    /// Public fixed power-of-two BVA logical capacity `K_hat = 2^ell >= 4`.
+    pub logical_len: usize,
+    /// `ell = log_2(K_hat)`, width of `D_eta'` and Packed EO point `y`.
+    pub global_log: usize,
+    /// `m`, per-side point width (`1 <= mu, nu <= 2^m`).
+    pub point_width: usize,
+    /// `d`, source-index width (`max_matrices <= 2^d`).
+    pub tau_width: usize,
+    /// Low-bit witness width (`1..=16`) used by Packed EO-LiteBullet.
+    pub bit_width: usize,
+}
+
+impl Section6PublicCapacity {
+    pub fn new(
+        max_matrices: usize,
+        max_buckets: usize,
+        logical_len: usize,
+        point_width: usize,
+        tau_width: usize,
+        bit_width: usize,
+    ) -> Result<Self, Section6DataError> {
+        if max_matrices == 0 {
+            return Err(Section6DataError::InvalidLayout(
+                "max_matrices must be nonzero".to_owned(),
+            ));
+        }
+        if max_buckets < max_matrices {
+            return Err(Section6DataError::InvalidLayout(
+                "max_buckets must be at least max_matrices".to_owned(),
+            ));
+        }
+        if !logical_len.is_power_of_two() || logical_len < 4 {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "capacity logical_len {logical_len} must be a power of two >= 4"
+            )));
+        }
+        if bit_width == 0 || bit_width > 16 {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "bit_width must be in 1..=16, got {bit_width}"
+            )));
+        }
+        if point_width == 0 || point_width >= usize::BITS as usize / 2 {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "point width m={point_width} is out of range"
+            )));
+        }
+        if tau_width == 0 || tau_width >= usize::BITS as usize {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "source-index width d={tau_width} is out of range"
+            )));
+        }
+        if max_matrices > (1_usize << tau_width) {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "max_matrices {max_matrices} exceeds 2^{tau_width}"
+            )));
+        }
+        Ok(Self {
+            max_matrices,
+            max_buckets,
+            logical_len,
+            global_log: logical_len.ilog2() as usize,
+            point_width,
+            tau_width,
+            bit_width,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), Section6DataError> {
+        let canonical = Self::new(
+            self.max_matrices,
+            self.max_buckets,
+            self.logical_len,
+            self.point_width,
+            self.tau_width,
+            self.bit_width,
+        )?;
+        if &canonical != self {
+            return Err(Section6DataError::InvalidLayout(
+                "derived capacity fields are inconsistent".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Tight public capacity matching one concrete prover layout.
+    pub fn from_layout(layout: &Section6Layout) -> Result<Self, Section6DataError> {
+        layout.validate()?;
+        Self::new(
+            layout.matrix_count,
+            layout.bucket_count,
+            layout.logical_len.max(4),
+            layout.point_width,
+            layout.tau_width,
+            layout.bit_width,
+        )
+    }
+
+    /// Tight public capacity derived from one dense BVA descriptor.
+    pub fn from_descriptor(
+        descriptor: &DenseBvaDescriptor,
+        bit_width: usize,
+    ) -> Result<Self, Section6DataError> {
+        let layout = Section6Layout::from_descriptor(descriptor, bit_width)?;
+        Self::from_layout(&layout)
+    }
+
+    /// Shared power-of-two row cover covering `max_buckets` and `2^d`.
+    pub fn row_cover(&self) -> Result<usize, Section6DataError> {
+        let matrix_domain = 1_usize
+            .checked_shl(self.tau_width as u32)
+            .ok_or(Section6DataError::LengthOverflow)?;
+        next_power_of_two(self.max_buckets.max(matrix_domain).max(2))
+    }
+
+    pub fn point_log(&self) -> usize {
+        self.point_width
+    }
+
+    pub fn tau_log(&self) -> usize {
+        self.tau_width
+    }
+
+    pub fn pair_width(&self) -> usize {
+        2 * self.point_width
+    }
+
+    pub fn eta_width(&self) -> usize {
+        2 * self.point_width + self.tau_width
+    }
+
+    pub fn local_width(&self) -> usize {
+        2 * self.point_width
+    }
+
+    pub fn offset_width(&self) -> usize {
+        self.global_log
+    }
+
+    /// Maximum power-of-two bucket exponent `min(2m, ell)` representable under this capacity.
+    pub fn max_bucket_log(&self) -> usize {
+        self.pair_width().min(self.offset_width())
+    }
+}
+
 /// The verifier's view of the layout. Since the bucket-size list is public
 /// in the registered-shape variant, this is the full layout.
 pub type Section6PublicLayout = Section6Layout;
@@ -382,6 +537,67 @@ impl Section6Layout {
     pub fn bva_layout(&self) -> Result<BvaLayout, Section6DataError> {
         BvaLayout::from_lengths(&self.bucket_sizes)
             .map_err(|error| Section6DataError::Backend(error.to_string()))
+    }
+
+    pub fn bva_layout_with_logical_len(
+        &self,
+        logical_len: usize,
+    ) -> Result<BvaLayout, Section6DataError> {
+        self.bva_layout()?
+            .with_logical_len(logical_len)
+            .map_err(|error| Section6DataError::Backend(error.to_string()))
+    }
+
+    /// Verify that this concrete prover layout fits inside a fixed public capacity.
+    pub fn validate_against_capacity(
+        &self,
+        capacity: &Section6PublicCapacity,
+    ) -> Result<(), Section6DataError> {
+        self.validate()?;
+        capacity.validate()?;
+        if self.matrix_count > capacity.max_matrices {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "matrix_count {} exceeds capacity max_matrices {}",
+                self.matrix_count, capacity.max_matrices
+            )));
+        }
+        if self.bucket_count > capacity.max_buckets {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "bucket_count {} exceeds capacity max_buckets {}",
+                self.bucket_count, capacity.max_buckets
+            )));
+        }
+        if self.active_len > capacity.logical_len || self.logical_len > capacity.logical_len {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "BVA length {} exceeds capacity logical_len {}",
+                self.logical_len, capacity.logical_len
+            )));
+        }
+        if self.point_width != capacity.point_width
+            || self.tau_width != capacity.tau_width
+            || self.bit_width != capacity.bit_width
+        {
+            return Err(Section6DataError::InvalidLayout(
+                "layout width parameters do not match public capacity".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Build a prover layout from a descriptor checked against a public capacity.
+    pub fn from_descriptor_for_capacity(
+        descriptor: &DenseBvaDescriptor,
+        capacity: &Section6PublicCapacity,
+    ) -> Result<Self, Section6DataError> {
+        capacity.validate()?;
+        let layout = Self::from_descriptor_with_widths(
+            descriptor,
+            capacity.point_width,
+            capacity.tau_width,
+            capacity.bit_width,
+        )?;
+        layout.validate_against_capacity(capacity)?;
+        Ok(layout)
     }
 
     pub fn bucket_offsets(&self) -> Result<Vec<usize>, Section6DataError> {
@@ -934,11 +1150,24 @@ pub struct Section6DerivedMasks {
 
 impl Section6DerivedMasks {
     pub fn from_layout(layout: &Section6Layout) -> Result<Self, Section6DataError> {
+        Self::from_layout_with_offset_width(layout, layout.offset_width())
+    }
+
+    pub fn from_layout_with_offset_width(
+        layout: &Section6Layout,
+        offset_width: usize,
+    ) -> Result<Self, Section6DataError> {
+        if offset_width < layout.offset_width() {
+            return Err(Section6DataError::InvalidLayout(format!(
+                "offset_width {offset_width} is smaller than layout global_log {}",
+                layout.offset_width()
+            )));
+        }
         let rows = layout.bucket_count;
         let offsets = layout.bucket_offsets()?;
         let gamma_prime = layout.gamma_prime();
-        let d_eta_prime = BooleanMask::from_fn(rows, layout.offset_width(), |row, bit| {
-            (offsets[row] >> bit) & 1 == 1
+        let d_eta_prime = BooleanMask::from_fn(rows, offset_width, |row, bit| {
+            bit < usize::BITS as usize && ((offsets[row] >> bit) & 1 == 1)
         })?;
         let d_z_prime =
             BooleanMask::from_fn(rows, layout.pair_width(), |row, bit| bit < gamma_prime[row])?;
@@ -978,22 +1207,35 @@ impl<F: PrimeField> Section6PointWitness<F> {
         claims: &[Section6MatrixClaim<F>],
         batch_point: &[F],
     ) -> Result<Self, Section6DataError> {
+        let capacity = Section6PublicCapacity::from_layout(layout)?;
+        Self::compile_for_capacity(&capacity, layout, descriptor, metadata, claims, batch_point)
+    }
+
+    pub fn compile_for_capacity(
+        capacity: &Section6PublicCapacity,
+        layout: &Section6Layout,
+        descriptor: &DenseBvaDescriptor,
+        metadata: &PrivateShapeMetadata,
+        claims: &[Section6MatrixClaim<F>],
+        batch_point: &[F],
+    ) -> Result<Self, Section6DataError> {
+        layout.validate_against_capacity(capacity)?;
         layout.validate_descriptor(descriptor)?;
         metadata.validate_against_descriptor(layout, descriptor)?;
         metadata.validate_dynamic(layout)?;
         validate_claims(layout, claims)?;
-        if batch_point.len() != layout.tau_log() {
+        if batch_point.len() != capacity.tau_log() {
             return Err(Section6DataError::InvalidPoint(format!(
                 "batching point must have d = {} coordinates",
-                layout.tau_log()
+                capacity.tau_log()
             )));
         }
 
-        let m = layout.point_log();
-        let pair = layout.pair_width();
-        let eta_width = layout.eta_width();
+        let m = capacity.point_log();
+        let pair = capacity.pair_width();
+        let eta_width = capacity.eta_width();
         let rows = layout.bucket_count;
-        let cover = layout.row_cover()?;
+        let cover = capacity.row_cover()?;
 
         let x_selected = PaddedFieldMatrix::from_fn_with_cover(rows, cover, pair, |row, col| {
             let source = metadata.tau[row] - 1;
@@ -1016,9 +1258,9 @@ impl<F: PrimeField> Section6PointWitness<F> {
 
         // The eta chain multiplies the masked offset coordinates and the
         // masked batching coordinates: factor_h = 1 - D_eta_h + D_eta_h * v_h
-        // with v_h = X'_h for h < 2m and v_h = x_{h-2m} afterwards. The chain
-        // is built column by column so no per-row buffers are materialized;
-        // padding rows stay one across the whole chain.
+        // with v_h = X'_h for h < 2m and v_h = x_{h-2m} afterwards. Padding
+        // rows stay one across the prefix chain and are masked to zero on eta
+        // by active_bucket.
         let prefix_cols = eta_width - 1;
         let prefix_padded_cols = padded_dimension(prefix_cols)?;
         let prefix_len = cover
@@ -1058,7 +1300,13 @@ impl<F: PrimeField> Section6PointWitness<F> {
             last_prefix
                 .iter()
                 .enumerate()
-                .map(|(row, prev)| *prev * chain_factor(row, eta_width - 1))
+                .map(|(row, prev)| {
+                    if row < rows {
+                        *prev * chain_factor(row, eta_width - 1)
+                    } else {
+                        F::zero()
+                    }
+                })
                 .collect::<Vec<_>>()
         };
         let eta_prefix = PaddedFieldMatrix {
@@ -1114,6 +1362,16 @@ impl<F: PrimeField> Section6PointWitness<F> {
         &self,
         layout: &Section6Layout,
     ) -> Result<TensorBasisVector<F>, Section6DataError> {
+        let capacity = Section6PublicCapacity::from_layout(layout)?;
+        self.reconstruct_tbv_for_capacity(layout, &capacity)
+    }
+
+    pub fn reconstruct_tbv_for_capacity(
+        &self,
+        layout: &Section6Layout,
+        capacity: &Section6PublicCapacity,
+    ) -> Result<TensorBasisVector<F>, Section6DataError> {
+        layout.validate_against_capacity(capacity)?;
         if self.eta.logical_len != layout.bucket_count || self.z.logical_rows != layout.bucket_count
         {
             return Err(Section6DataError::InvalidPoint(
@@ -1132,21 +1390,27 @@ impl<F: PrimeField> Section6PointWitness<F> {
                 ))
             })
             .collect::<Result<Vec<_>, Section6DataError>>()?;
-        TensorBasisVector::new(&layout.bva_layout()?, buckets)
-            .map_err(|error| Section6DataError::Backend(error.to_string()))
+        TensorBasisVector::new(
+            &layout.bva_layout_with_logical_len(capacity.logical_len)?,
+            buckets,
+        )
+        .map_err(|error| Section6DataError::Backend(error.to_string()))
     }
 }
 
 /// Prover-only witness for the final TBV evaluation at the Packed EO point.
 ///
-/// The restriction scales `eta'` and the restriction points
-/// `Z'_c = y_c [c < gamma'_j]` are committed inside `C_zeta'` and bound to
-/// their public piecewise-regular descriptions by plain identities, so the
-/// evaluation argument needs no grand-product chain of its own.
+/// The offset grand-product prefixes `Pi'_{eta'}`, restriction scales `eta'`,
+/// restriction points `Z'`, and product prefixes `P` are committed inside
+/// `C_zeta'` and constrained directly against the persistent committed masks
+/// `D_eta'`, `D_Z'`, and `active_bucket`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Section6FinalWitness<F: PrimeField> {
-    /// Restriction scales `eta'_j = prod_{bit of offset_j} y_bit`; padding
-    /// rows carry zero.
+    /// Proper grand-product prefixes of `eta'` over `D_eta'`, logical `T x (ell - 1)`;
+    /// padding rows carry one.
+    pub eta_prime_prefix: PaddedFieldMatrix<F>,
+    /// Restriction scales `eta'_j = active_bucket_j * prod_{bit of offset_j} y_bit`;
+    /// padding rows carry zero.
     pub eta_prime: PaddedFieldVector<F>,
     /// Restriction points `Z'`, logical `T x 2m`; padding rows carry zero.
     pub z_prime: PaddedFieldMatrix<F>,
@@ -1163,10 +1427,21 @@ impl<F: PrimeField> Section6FinalWitness<F> {
         point: &Section6PointWitness<F>,
         y: &[F],
     ) -> Result<Self, Section6DataError> {
+        let capacity = Section6PublicCapacity::from_layout(layout)?;
+        Self::compile_for_capacity(&capacity, layout, point, y)
+    }
+
+    pub fn compile_for_capacity(
+        capacity: &Section6PublicCapacity,
+        layout: &Section6Layout,
+        point: &Section6PointWitness<F>,
+        y: &[F],
+    ) -> Result<Self, Section6DataError> {
+        layout.validate_against_capacity(capacity)?;
         let rows = layout.bucket_count;
-        let cover = layout.row_cover()?;
-        let pair = layout.pair_width();
-        let ell = layout.offset_width();
+        let cover = capacity.row_cover()?;
+        let pair = capacity.pair_width();
+        let ell = capacity.offset_width();
         if y.len() != ell {
             return Err(Section6DataError::InvalidPoint(format!(
                 "final point length mismatch: expected {ell}, got {}",
@@ -1174,36 +1449,78 @@ impl<F: PrimeField> Section6FinalWitness<F> {
             )));
         }
         if point.eta.logical_len != rows
+            || point.eta.padded_len != cover
             || point.z.logical_rows != rows
+            || point.z.padded_rows != cover
             || point.z.logical_cols != pair
         {
             return Err(Section6DataError::InvalidPoint(
-                "final witness inputs do not match the layout".to_owned(),
+                "final witness inputs do not match the capacity layout".to_owned(),
             ));
         }
         let gamma_prime = layout.gamma_prime();
-        if gamma_prime.iter().any(|&log| log > pair) {
+        if gamma_prime.iter().any(|&log| log > pair || log > ell) {
             return Err(Section6DataError::InvalidPoint(
-                "a bucket exceeds the compiled pair width".to_owned(),
+                "a bucket exceeds the compiled pair or offset width".to_owned(),
             ));
         }
         let offsets = layout.bucket_offsets()?;
 
-        // eta'_j is the monomial weight of the bucket offset at y.
-        let eta_prime = PaddedFieldVector::from_logical_with_cover(
-            (0..rows)
-                .map(|row| {
-                    let mut product = F::one();
-                    for (bit, &coordinate) in y.iter().enumerate() {
-                        if (offsets[row] >> bit) & 1 == 1 {
-                            product *= coordinate;
-                        }
+        // Pi'_{eta'}[bit] = prod_{h <= bit} (1 + (y_h - 1) D'_eta[h]); padding rows carry 1.
+        let prefix_cols = ell - 1;
+        let prefix_padded_cols = padded_dimension(prefix_cols)?;
+        let prefix_len = cover
+            .checked_mul(prefix_padded_cols)
+            .ok_or(Section6DataError::LengthOverflow)?;
+        let mut prefix_values = vec![F::zero(); prefix_len];
+        let offset_factor = |row: usize, bit: usize| -> F {
+            if row < rows && bit < usize::BITS as usize && ((offsets[row] >> bit) & 1 == 1) {
+                y[bit]
+            } else {
+                F::one()
+            }
+        };
+        for col in 0..prefix_cols {
+            let column_start = col * cover;
+            let (before, tail) = prefix_values.split_at_mut(column_start);
+            let current = &mut tail[..cover];
+            if col == 0 {
+                for (row, value) in current.iter_mut().enumerate() {
+                    *value = offset_factor(row, 0);
+                }
+            } else {
+                let previous = &before[(col - 1) * cover..col * cover];
+                for (row, (value, prev)) in current.iter_mut().zip(previous).enumerate() {
+                    *value = *prev * offset_factor(row, col);
+                }
+            }
+        }
+        let eta_prime_values = {
+            let last_prefix = &prefix_values[(prefix_cols - 1) * cover..prefix_cols * cover];
+            last_prefix
+                .iter()
+                .enumerate()
+                .map(|(row, prev)| {
+                    if row < rows {
+                        *prev * offset_factor(row, ell - 1)
+                    } else {
+                        F::zero()
                     }
-                    product
                 })
-                .collect(),
-            cover,
-        )?;
+                .collect::<Vec<_>>()
+        };
+        let eta_prime_prefix = PaddedFieldMatrix {
+            logical_rows: rows,
+            logical_cols: prefix_cols,
+            padded_rows: cover,
+            padded_cols: prefix_padded_cols,
+            values: prefix_values,
+        };
+        let eta_prime = PaddedFieldVector {
+            logical_len: rows,
+            padded_len: cover,
+            values: eta_prime_values,
+        };
         let z_prime = PaddedFieldMatrix::from_fn_with_cover(rows, cover, pair, |row, col| {
             if col < gamma_prime[row] {
                 y[col]
@@ -1258,6 +1575,7 @@ impl<F: PrimeField> Section6FinalWitness<F> {
             values: p_values,
         };
         Ok(Self {
+            eta_prime_prefix,
             eta_prime,
             z_prime,
             p,
@@ -1324,7 +1642,7 @@ pub(crate) fn field_from_usize<F: PrimeField>(value: usize) -> F {
 
 #[cfg(test)]
 mod tests {
-    use ark_ff::{Field, One};
+    use ark_ff::One;
 
     use super::*;
 

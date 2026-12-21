@@ -14,7 +14,7 @@ use std::{
 };
 
 fn main() {
-    if let Err(error) = run() {
+    if let Err(error) = run(std::env::args()) {
         eprintln!("parcomm-qafold: {error}");
         std::process::exit(1);
     }
@@ -177,8 +177,8 @@ fn draw_points(shapes: &[Shape], transcript: &mut Transcript) -> Vec<Point> {
         .collect()
 }
 
-fn run() -> Result<()> {
-    let args = std::env::args().collect::<Vec<_>>();
+pub fn run(arguments: impl Iterator<Item = String>) -> Result<()> {
+    let args = arguments.collect::<Vec<_>>();
     let command = args.get(1).map(String::as_str).unwrap_or("help");
     if command == "help" || command == "--help" {
         println!(

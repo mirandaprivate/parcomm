@@ -566,14 +566,15 @@ mod tests {
         let layout = Section6Layout::from_descriptor_with_widths(&descriptor, 17, 9, 8).unwrap();
         let pair = layout.pair_width();
         let eta = layout.eta_width();
-        let mask_cols = pair + eta;
-        let shape_aux_cols = mask_cols + 2;
+        let ell = layout.offset_width().max(2);
+        let mask_cols = 2 + pair + eta;
+        let shape_aux_cols = pair + eta + 2;
         let point_aux_cols = PointAuxColumns::new(pair, eta).count();
-        let final_aux_cols = FinalAuxColumns::new(pair).count();
+        let final_aux_cols = FinalAuxColumns::new(ell, pair).count();
 
         assert_eq!((pair, eta), (34, 43));
-        assert_eq!((mask_cols, shape_aux_cols), (77, 79));
-        assert_eq!((point_aux_cols, final_aux_cols), (77, 70));
+        assert_eq!((mask_cols, shape_aux_cols), (79, 79));
+        assert_eq!((point_aux_cols, final_aux_cols), (77, ell + 69));
 
         let specs = [
             (mask_cols, 128),

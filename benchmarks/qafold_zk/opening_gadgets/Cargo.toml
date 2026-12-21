@@ -1,0 +1,33 @@
+[package]
+name = "opening-gadgets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+section6 = []
+test-projections = []
+packed-control-v8 = []
+one-hot-areas = []
+range-table = ["one-hot-areas"]
+offset-suffix = ["range-table", "packed-control-v8"]
+shared-query = ["packed-control-v8", "one-hot-areas"]
+
+[[test]]
+name = "packed_control_v8"
+path = "packed_control_tests.rs"
+required-features = ["packed-control-v8"]
+
+[dependencies]
+mikros-qafold = { path = "../../../qafold/koalabear/vendor/qafold", default-features = false }
+binius-circuits = { path = "../../../third_party/binius64/crates/circuits" }
+binius-core = { path = "../../../third_party/binius64/crates/core" }
+binius-frontend = { path = "../../../third_party/binius64/crates/frontend" }
+anyhow = "1"
+hex = "0.4"
+rand08 = { package = "rand", version = "0.8" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

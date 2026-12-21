@@ -1,0 +1,6 @@
+[alias]
+qa8-native = "bench --locked --manifest-path qafold/f65521/Cargo.toml --bench qafold_native_8bit"
+qa8-section6 = "bench --locked --manifest-path qafold/f65521/Cargo.toml --features section6 --bench qafold_section6_8bit"
+qa16-native = "bench --locked --manifest-path qafold/koalabear/Cargo.toml --bench qafold_native_16bit"
+qa16-section6 = "bench --locked --manifest-path qafold/koalabear/Cargo.toml --features section6 --bench qafold_section6_16bit"
+qa-zk = "bench --locked --manifest-path benchmarks/qafold_zk/Cargo.toml --bench qafold_zk"

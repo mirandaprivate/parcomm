@@ -66,9 +66,9 @@ __pycache__/
 *.statement
 *.profraw
 *.profdata
-/python/*.csv
-/python/*.png
-/python/*:Zone.Identifier
+/archive/python/*.csv
+/archive/python/*.png
+/archive/python/*:Zone.Identifier
 /working_tree.txt
 
 # Paper sources are maintained outside this code release.
@@ -94,6 +94,8 @@ __pycache__/
 /benchmarks/packed_eo/source/
 /benchmarks/packed_eo/source-sha256.json
 /benchmarks/**/build/
+/archive/**/build/
+/benchmarks/flashprove/production_upstream/
 
 # Reference measurements are part of the repository release.
 !/results/
@@ -108,6 +110,37 @@ __pycache__/
 /.cargo/jolt-vendor-config.toml
 /.cargo/qafold-vendor-config.toml
 
-# Generated smoke-test proof bundles and compiler output.
-/validation/**/bundle/
-/validation/**/build.log
+# Local validation reports, logs, and smoke-test proof bundles.
+/validation/
+
+# Development notes, paper assets and historical workspaces are local.
+/archive/
+/docs/agents/
+/docs/adr/
+/figure/
+!/qafold/README.md
+/qafold/section6/smoke*.json
+
+# The canonical converter is preprocessing/modelconvert.py.
+/benchmarks/modelconvert.py
+/qafold/f65521/modelconvert.py
+/qafold/koalabear/modelconvert.py
+
+# Cargo builds both Section 6 stages directly from the release sources.
+/benchmarks/qafold/*
+!/benchmarks/qafold/README.md
+!/benchmarks/qafold/benches/
+!/benchmarks/qafold/check_terminal_cli.py
+/benchmarks/jolt_baseline/results-*/
+/benchmarks/jolt_baseline/compare_rerun.py
+/benchmarks/flashprove/*.log
+/benchmarks/flashprove/production_sources.sha256.json
+/benchmarks/zkgpt_hyrax/run_when_ready.py
+/benchmarks/validation.json
+
+# Publish only the logs for the two documented reference tables.
+/results/reference/*.log
+!/results/reference/result_llama*bit.log
+!/results/reference/result_llama*bit_qafold.log
+/results/reference/result-logs-*/
+/results/reference/interleaved/

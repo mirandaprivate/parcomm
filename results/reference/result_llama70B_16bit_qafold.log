@@ -6,7 +6,7 @@ Scope: public shape/point/value; full verification; no zero-knowledge wrapper or
 16-bit input, where applicable: BF16 raw bit patterns.
 Timing: prover = commit + opening/serialization; setup, input and claims are separate.
 All codeword/Merkle reconstruction remains in prover time.
-source_measurement = C:\Users\miranda\git\parcomm\qafold\encoding_optimization_20261108\70b-evidence\logs\measurement.json
+source_measurement = qafold/encoding_optimization_20261108/70b-evidence/logs/measurement.json
 source_record = 70b16
 
 prover_seconds = 351.719538323
@@ -129,15 +129,15 @@ proof_bytes = 85993261
   "/usr/bin/time",
   "-v",
   "-o",
-  "/dev/shm/mscong1-parcomm-encoding-20261108/run70b/logs/prover-resources.log",
-  "/dev/shm/mscong1-parcomm-encoding-20261108/run70b/target-candidate/release/parcomm-qafold-koalabear-8b",
+  "/dev/shm/parcomm-encoding-20261108/run70b/logs/prover-resources.log",
+  "/dev/shm/parcomm-encoding-20261108/run70b/target-candidate/release/parcomm-qafold-koalabear-8b",
   "prove",
   "--description",
-  "/dev/shm/mscong1-parcomm-encoding-20261108/run70b/logs/description.json",
+  "/dev/shm/parcomm-encoding-20261108/run70b/logs/description.json",
   "--input",
   "-",
   "--output",
-  "/dev/shm/mscong1-parcomm-encoding-20261108/run70b/bundle",
+  "/dev/shm/parcomm-encoding-20261108/run70b/bundle",
   "--threads",
   "48",
   "--chunk-log",
@@ -150,7 +150,7 @@ proof_bytes = 85993261
 
 
 === Original process resource log ===
-	Command being timed: "/dev/shm/mscong1-parcomm-encoding-20261108/run70b/target-candidate/release/parcomm-qafold-koalabear-8b prove --description /dev/shm/mscong1-parcomm-encoding-20261108/run70b/logs/description.json --input - --output /dev/shm/mscong1-parcomm-encoding-20261108/run70b/bundle --threads 48 --chunk-log 30 --packed-log 6 --cache-mode recompute"
+	Command being timed: "/dev/shm/parcomm-encoding-20261108/run70b/target-candidate/release/parcomm-qafold-koalabear-8b prove --description /dev/shm/parcomm-encoding-20261108/run70b/logs/description.json --input - --output /dev/shm/parcomm-encoding-20261108/run70b/bundle --threads 48 --chunk-log 30 --packed-log 6 --cache-mode recompute"
 	User time (seconds): 13255.17
 	System time (seconds): 497.72
 	Percent of CPU this job got: 1168%

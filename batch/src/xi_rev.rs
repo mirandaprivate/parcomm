@@ -1,8 +1,5 @@
-//! Compute the n-vector xi by using log_2 n random challenges.
-//!
-//! Compute the n-vector psi by using the n-vector xi and a random s.
-//!
-//!
+//! Tensor expansion and inner products in reverse challenge order.
+
 use crate::MyInt;
 use ark_ff::PrimeField;
 

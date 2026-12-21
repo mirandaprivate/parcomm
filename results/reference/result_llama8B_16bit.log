@@ -7,7 +7,7 @@ bf16_i16_numeric_conversion=false
 bva_disk_materialized=false
 output_mode=detailed
 server_lock_sha256=f02ba9b4d2a2c1b115b06453b257a6edd0292befbe79e80444b86c62c6630dac
-command=RAYON_NUM_THREADS=64 cargo bench --offline --locked --config /home/mscong1/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_16bit
+command=RAYON_NUM_THREADS=64 cargo bench --offline --locked --config $HOME/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_16bit
 2026-08-26T00:58:20+08:00
 warning: function `public_table_digest` is never used
    --> batch/src/hidden_relation_batch.rs:638:4
@@ -115,9 +115,9 @@ warning: function `run_8b_i8_from_args` is never used
 
 llama_pipeline_output_mode=detailed
 pipeline=llama8b-i16-safetensors-to-memory
-model_source=/home/mscong1/git/model-data/Llama-3.1-8B-BF16
+model_source=$HOME/git/model-data/Llama-3.1-8B-BF16
 python_executable=python3
-python_converter=/home/mscong1/git/parcomm/preprocessing/modelconvert.py
+python_converter=$HOME/git/parcomm/preprocessing/modelconvert.py
 conversion_transport=python_stdout_active_prefix
 bva_storage=contiguous_in_memory_i16
 bva_disk_materialized=false
@@ -156,7 +156,7 @@ family=model
 model_preset=llama8b-i16
 matrix_count=291
 input_kind=in_memory_safetensors_bva
-source_checkpoint=/home/mscong1/git/model-data/Llama-3.1-8B-BF16
+source_checkpoint=$HOME/git/model-data/Llama-3.1-8B-BF16
 bva_disk_materialized=false
 streamed_bva_entries=8053329920
 streamed_bva_bytes=16106659840
@@ -448,7 +448,7 @@ bva_disk_artifacts_after=1
 bva_disk_bytes_written=0
 in_memory_pipeline_verified=true
 llama8b_pipeline_total_seconds=321.280463
-	Command being timed: "/home/mscong1/.cargo/bin/rustup run nightly-2026-03-21 cargo bench --offline --locked --config /home/mscong1/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_16bit"
+	Command being timed: "$HOME/.cargo/bin/rustup run nightly-2026-03-21 cargo bench --offline --locked --config $HOME/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_16bit"
 	User time (seconds): 11130.19
 	System time (seconds): 608.77
 	Percent of CPU this job got: 3500%

@@ -1,8 +1,8 @@
-//! Dense signed-byte adapter for Jolt's Dory polynomial commitment scheme.
+//! Dense integer and field-vector adapters for Jolt's Dory commitments.
 //!
-//! The physical witness is a byte prefix of a power-of-two logical vector.
-//! Commitment streams primitive integers directly into Dory, and opening
-//! materializes only square-root-sized field vectors.
+//! [`DenseI8Prefix`] and [`DenseI16Prefix`] represent the stored prefix of a
+//! power-of-two logical vector. Dory reads the signed entries directly and
+//! treats the remaining positions as zeros.
 
 use std::fmt::{Display, Formatter};
 

@@ -1,6 +1,7 @@
+//! SmartPC batch commitments and openings for bucketed vectors.
+
 use ark_crypto_primitives::sponge::Absorb;
 use ark_ec::pairing::{Pairing, PairingOutput};
-/// Implement the BatchPCS
 use ark_ff::{One, PrimeField, Zero};
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize, Compress};
 use ark_std::UniformRand;

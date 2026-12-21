@@ -1,0 +1,29 @@
+[package]
+name = "parcomm-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+autobenches = false
+
+[lib]
+bench = false
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+
+[[bench]]
+name = "parcomm"
+harness = false
+
+[[bench]]
+name = "dory"
+harness = false
+
+[[bench]]
+name = "qafold"
+harness = false
+
+[[bench]]
+name = "qafold_public"
+harness = false

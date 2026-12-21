@@ -1,0 +1,88 @@
+[package]
+name = "parcomm-repeated-r1cs-wrap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+default-run = "section6-zk"
+
+[workspace]
+members = ["opening_gadgets"]
+
+[features]
+default = ["outer-section6"]
+# Both registration and opening require authenticated wiring.
+outer-section6 = ["section6", "preprocessed-wiring"]
+preprocessed-wiring = ["outer-packed-guard"]
+section6 = ["opening-gadgets/section6"]
+# These choices affect legacy prove-hidden / verify-hidden. The outer
+# protocol always uses all three with fixed batch limits on both sides.
+sparse-wiring = []
+# Send modular additions and subtractions to one additional repeated table.
+batch-additions = ["sparse-wiring"]
+# Gather each ordered pair of source wires once across all three templates.
+matrix-routing = ["batch-additions"]
+# Experimental outer protocols. The default v1 and both legacy paths
+# keep their wire formats. Prover and verifier must select the same version.
+outer-folded-products = []
+outer-dot-blocks = ["outer-folded-products"]
+outer-shared-projections = ["outer-dot-blocks"]
+outer-projected-wiring = ["outer-shared-projections"]
+outer-paired-operations = ["outer-projected-wiring"]
+outer-grouped-products = ["outer-paired-operations"]
+outer-packed-control = ["outer-grouped-products", "opening-gadgets/packed-control-v8"]
+outer-packed-sums = ["outer-packed-control"]
+outer-single-packed = ["outer-packed-sums"]
+outer-shared-query = ["outer-karatsuba", "opening-gadgets/shared-query"]
+outer-blake3 = ["outer-offset-suffix"]
+outer-packed-guard = ["outer-blake3"]
+outer-offset-suffix = ["outer-range-table", "opening-gadgets/offset-suffix"]
+outer-range-table = ["outer-karatsuba", "opening-gadgets/range-table"]
+outer-karatsuba = ["outer-single-packed", "opening-gadgets/one-hot-areas"]
+
+[dev-dependencies]
+opening-gadgets = { path = "opening_gadgets", features = ["test-projections"] }
+
+[[bin]]
+name = "section6-zk"
+path = "src/main.rs"
+required-features = ["outer-section6"]
+
+[[bench]]
+name = "qafold_zk"
+path = "benches/qafold_zk.rs"
+harness = false
+required-features = ["outer-section6"]
+
+[dependencies]
+opening-gadgets = { path = "opening_gadgets" }
+qafold-binary-wrap-fixtures = { path = "fixtures" }
+mikros-qafold = { path = "../../qafold/koalabear/vendor/qafold", default-features = false }
+rand08 = { package = "rand", version = "0.8" }
+binius-circuits = { path = "../../third_party/binius64/crates/circuits" }
+binius-alloc = { path = "../../third_party/binius64/crates/alloc" }
+binius-core = { path = "../../third_party/binius64/crates/core" }
+binius-field = { path = "../../third_party/binius64/crates/field" }
+binius-frontend = { path = "../../third_party/binius64/crates/frontend" }
+binius-hash = { path = "../../third_party/binius64/crates/hash" }
+binius-ip = { path = "../../third_party/binius64/crates/ip" }
+binius-ip-prover = { path = "../../third_party/binius64/crates/ip-prover" }
+binius-iop = { path = "../../third_party/binius64/crates/iop" }
+binius-iop-prover = { path = "../../third_party/binius64/crates/iop-prover" }
+binius-math = { path = "../../third_party/binius64/crates/math" }
+binius-spartan-frontend = { path = "../../third_party/binius64/crates/spartan-frontend" }
+binius-spartan-prover = { path = "../../third_party/binius64/crates/spartan-prover" }
+binius-spartan-verifier = { path = "../../third_party/binius64/crates/spartan-verifier" }
+binius-utils = { path = "../../third_party/binius64/crates/utils" }
+binius-m4-prover = { path = "../../third_party/binius64/crates/m4-prover" }
+binius-m4-verifier = { path = "../../third_party/binius64/crates/m4-verifier" }
+binius-prover = { path = "../../third_party/binius64/crates/prover" }
+binius-recursion = { path = "../../third_party/binius64/crates/recursion" }
+binius-transcript = { path = "../../third_party/binius64/crates/transcript" }
+binius-verifier = { path = "../../third_party/binius64/crates/verifier" }
+anyhow = "1"
+hex = "0.4"
+rand = "0.10"
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

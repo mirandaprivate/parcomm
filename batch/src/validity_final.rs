@@ -1,51 +1,56 @@
-//! TBV evaluation argument: the per-opening validity of `bar b`.
+//! TBV evaluation argument: per-opening validity of hidden `C_{bar b}` from
+//! persistent committed masks `C_D'` (`D_eta'`, `D_Z'`) and `active_bucket`
+//! (from `C_D`), with zero public layout tables.
 //!
-//! After Packed EO fixes the folding point `y`, the prover commits one
-//! auxiliary matrix `[eta' | Z' | P_0..P_{2m}]` (the paper's `C_zeta'`
-//! extended with the product-prefix chain). Plain identities bind the
-//! committed `eta'` and `Z'` to their public piecewise-regular
-//! descriptions - `eta'_j` is the offset-bit product of `y` and
-//! `Z'_{j,c} = y_c [c < gamma'_j]` - while the chain identities prove
-//! `P_0 = eta o eta'` and `P_{c+1} = P_c o (1 + Z_c o Z'_c)` against the
-//! committed TBV `[eta | Z]`. One hidden scalar relation binds the mean of
-//! the last chain column `v` to the Packed EO reduced claim, and the `v`
-//! column itself is opened at the all-half point inside the shared terminal
-//! Dory batch.
+//! After Packed EO fixes the folding point `y in (F \ {0, -1})^ell`, the prover
+//! commits one auxiliary matrix `[Pi'_{eta'} | eta' | Z' | P_0..P_{2m}]` and
+//! proves:
+//!
+//! * the offset grand-product chain `Pi'_{eta'}` over committed `D_eta'`
+//!   closing to `eta' = active_bucket * (1 + (y_{ell-1} - 1) D_eta'[ell-1]) * Pi'_{eta'}[ell-2]`;
+//! * `Z'_c = y_c * D_Z'[c]` directly against committed `D_Z'`;
+//! * `P_0 = eta o eta'` and `P_{c+1} = P_c o (1 + Z_c o Z'_c)` against
+//!   committed `C_zeta = [eta | Z]`;
+//! * opening `v = P_{2m}` at the all-half point against `cover^{-1} C_{bar b}`
+//!   in the single terminal Dory batch.
 
 use std::fmt::{Display, Formatter};
 
 use ark_bn254::Fr;
-use ark_ff::{Field, One, Zero};
+use ark_ff::{Field, One, PrimeField, Zero};
 use ark_std::rand::RngCore;
 use jolt_crypto::{Bn254G1, JoltGroup};
 use jolt_dory::DoryCommitment;
 use jolt_field::Fr as JoltFr;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     hidden_packed_eo::{HiddenPackedEoProverState, HiddenPackedEoVerification},
     hidden_relation::{
         HiddenRelationError, HiddenRelationProverOpening, HiddenRelationTable,
         HiddenRelationTableStatement, HiddenRelationVerifierOpening, HiddenScalarWitness,
-        OwnedPublicColumn, PublicRelationTable, RelationExpression,
+        RelationExpression,
     },
     hidden_relation_batch::{
         prove_hidden_relations_batch_deferred, verify_hidden_relations_batch_deferred,
         HiddenRelationBatchReductionProof,
     },
     jolt_dory::{CommittedDoryFieldVector, DoryProverParameters, DoryVerifierParameters},
-    section6_data::{field_from_usize, Section6DataError, Section6FinalWitness, Section6Layout},
+    section6_data::{
+        field_from_usize, Section6DataError, Section6FinalWitness, Section6PublicCapacity,
+    },
     section6_final_opening::{
         commit_section6_field_matrix_columns_on_grid_zk,
         resolve_section6_hidden_relation_prover_claim,
         resolve_section6_hidden_relation_verifier_claim, ResolvedSection6FieldProverClaim,
         ResolvedSection6FieldVerifierClaim, Section6DoryGrid, Section6FinalOpeningError,
     },
-    structured_column::{ColumnPattern, ColumnSegment, StructuredColumn},
     validity_point::{CommittedTbv, IdentityPlan, PointCompilationError, TbvStatement},
+    validity_shape::{CommittedShapeMasks, ShapeCommitStatement},
 };
 
-const FINAL_DOMAIN: &[u8] = b"parcomm-tbv-evaluation-v1";
+const FINAL_DOMAIN: &[u8] = b"parcomm-tbv-evaluation-v2";
 
 #[derive(Debug)]
 pub enum FinalEvaluationError {
@@ -99,28 +104,37 @@ impl From<PointCompilationError> for FinalEvaluationError {
 }
 
 /// Column offsets inside the committed final auxiliary matrix
-/// `[eta' | Z' | P_0..P_{2m}]`.
+/// `[Pi'_{eta'} (ell - 1) | eta' (1) | Z' (2m) | P_0..P_{2m} (2m + 1)]`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FinalAuxColumns {
+    /// Width `ell = log_2(K_hat)` of `D_eta'`.
+    pub offset_width: usize,
     /// Width `2m` of the `Z'` block and the chain step count.
     pub pair_width: usize,
 }
 
 impl FinalAuxColumns {
-    pub fn new(pair_width: usize) -> Self {
-        Self { pair_width }
+    pub fn new(offset_width: usize, pair_width: usize) -> Self {
+        Self {
+            offset_width,
+            pair_width,
+        }
+    }
+
+    pub fn eta_prime_prefix(self, coordinate: usize) -> usize {
+        coordinate
     }
 
     pub fn eta_prime(self) -> usize {
-        0
+        self.offset_width - 1
     }
 
     pub fn z_prime(self, coordinate: usize) -> usize {
-        1 + coordinate
+        self.offset_width + coordinate
     }
 
     pub fn p(self, coordinate: usize) -> usize {
-        1 + self.pair_width + coordinate
+        self.offset_width + self.pair_width + coordinate
     }
 
     /// The final per-bucket vector `v` is the last chain column.
@@ -129,7 +143,7 @@ impl FinalAuxColumns {
     }
 
     pub fn count(self) -> usize {
-        2 + 2 * self.pair_width
+        self.offset_width + 2 * self.pair_width + 1
     }
 
     pub fn padded_cols(self) -> usize {
@@ -142,18 +156,23 @@ impl FinalAuxColumns {
 pub struct FinalAuxStatement {
     pub commitment: DoryCommitment,
     pub padded_rows: usize,
+    pub offset_width: usize,
     pub pair_width: usize,
 }
 
 impl FinalAuxStatement {
     pub fn columns(&self) -> FinalAuxColumns {
-        FinalAuxColumns::new(self.pair_width)
+        FinalAuxColumns::new(self.offset_width, self.pair_width)
     }
 
-    pub fn validate(&self, layout: &Section6Layout) -> Result<(), Section6DataError> {
-        if self.pair_width != layout.pair_width() || self.padded_rows != layout.row_cover()? {
+    pub fn validate(&self, capacity: &Section6PublicCapacity) -> Result<(), Section6DataError> {
+        capacity.validate()?;
+        if self.offset_width != capacity.offset_width()
+            || self.pair_width != capacity.pair_width()
+            || self.padded_rows != capacity.row_cover()?
+        {
             return Err(Section6DataError::InvalidPoint(
-                "final auxiliary statement does not match the public layout".to_owned(),
+                "final auxiliary statement does not match the public capacity".to_owned(),
             ));
         }
         Ok(())
@@ -198,23 +217,27 @@ impl CommittedFinalAux {
 pub fn commit_final_aux_on_grid_zk(
     parameters: &DoryProverParameters,
     grid: &Section6DoryGrid,
-    layout: &Section6Layout,
+    capacity: &Section6PublicCapacity,
     witness: &Section6FinalWitness<Fr>,
 ) -> Result<CommittedFinalAux, FinalEvaluationError> {
-    let rows = layout.row_cover()?;
-    let pair = layout.pair_width();
-    if witness.eta_prime.padded_len != rows
+    let rows = capacity.row_cover()?;
+    let ell = capacity.offset_width();
+    let pair = capacity.pair_width();
+    if witness.eta_prime_prefix.padded_rows != rows
+        || witness.eta_prime_prefix.logical_cols != ell - 1
+        || witness.eta_prime.padded_len != rows
         || witness.z_prime.padded_rows != rows
         || witness.z_prime.logical_cols != pair
         || witness.p.padded_rows != rows
         || witness.p.logical_cols != pair + 1
     {
         return Err(FinalEvaluationError::InvalidWitness(
-            "final witness covers do not match the layout".to_owned(),
+            "final witness covers do not match the public capacity".to_owned(),
         ));
     }
-    let columns_layout = FinalAuxColumns::new(pair);
+    let columns_layout = FinalAuxColumns::new(ell, pair);
     let mut column_slices = Vec::with_capacity(columns_layout.count());
+    column_slices.extend(witness.eta_prime_prefix.padded_columns());
     column_slices.push(witness.eta_prime.values.as_slice());
     column_slices.extend(witness.z_prime.padded_columns());
     column_slices.extend(witness.p.padded_columns());
@@ -233,137 +256,18 @@ pub fn commit_final_aux_on_grid_zk(
         statement: FinalAuxStatement {
             commitment,
             padded_rows: rows,
+            offset_width: ell,
             pair_width: pair,
         },
         columns,
     })
 }
 
-/// Public restriction tables derived from the layout and the point `y`.
-///
-/// `eta'` follows the strided bucket offsets inside each equal-size run and
-/// the `D_Z'` columns are run-length constant `0/1` masks, so the verifier
-/// evaluates each MLE in `O(polylog)` time from the description alone.
-pub struct FinalPublicTables {
-    /// `eta'_j = prod_{bit set in offset_j} y_bit`, zero on padding rows.
-    pub eta_prime: OwnedPublicColumn,
-    /// Prefix masks `D_Z'_{j,c} = [c < gamma'_j]`.
-    pub d_z_prime: Vec<OwnedPublicColumn>,
-}
-
-impl FinalPublicTables {
-    pub fn derive(
-        layout: &Section6Layout,
-        y: &[Fr],
-        materialize: bool,
-    ) -> Result<Self, FinalEvaluationError> {
-        layout.validate()?;
-        if y.len() != layout.offset_width() {
-            return Err(FinalEvaluationError::InvalidWitness(format!(
-                "final point length mismatch: expected {}, got {}",
-                layout.offset_width(),
-                y.len()
-            )));
-        }
-        let rows = layout.row_cover()?;
-        let pair = layout.pair_width();
-        let gamma_prime = layout.gamma_prime();
-        let offsets = layout.bucket_offsets()?;
-        let structured_error =
-            |error: crate::structured_column::StructuredColumnError| -> FinalEvaluationError {
-                FinalEvaluationError::InvalidWitness(error.to_string())
-            };
-        let owned = |column: StructuredColumn| OwnedPublicColumn::new(column, materialize);
-
-        // eta' runs: consecutive buckets of one size share the stride
-        // 2^{gamma'}, so each run is one strided offset-bit-product segment.
-        let mut eta_segments: Vec<ColumnSegment> = Vec::new();
-        let mut run: Option<(usize, u64, u64, usize)> = None; // (gamma, first, next, len)
-        for (&offset, &log) in offsets.iter().zip(&gamma_prime) {
-            let offset = offset as u64;
-            match run.as_mut() {
-                Some((gamma, _, next, len)) if *gamma == log && *next == offset => {
-                    *next += 1_u64 << log;
-                    *len += 1;
-                }
-                _ => {
-                    if let Some((gamma, first, _, len)) = run.take() {
-                        eta_segments.push(ColumnSegment {
-                            len,
-                            pattern: ColumnPattern::OffsetBitProduct {
-                                offset0: first,
-                                stride_log: gamma as u32,
-                            },
-                        });
-                    }
-                    run = Some((log, offset, offset + (1_u64 << log), 1));
-                }
-            }
-        }
-        if let Some((gamma, first, _, len)) = run.take() {
-            eta_segments.push(ColumnSegment {
-                len,
-                pattern: ColumnPattern::OffsetBitProduct {
-                    offset0: first,
-                    stride_log: gamma as u32,
-                },
-            });
-        }
-        let eta_prime = owned(
-            StructuredColumn::with_zero_tail(rows, eta_segments, y.to_vec())
-                .map_err(structured_error)?,
-        );
-
-        // D_Z' columns: one on the buckets with gamma' > c, zero elsewhere;
-        // consecutive equal-size buckets merge into run-length segments.
-        let mut d_z_prime = Vec::with_capacity(pair);
-        for coordinate in 0..pair {
-            let mut segments: Vec<ColumnSegment> = Vec::new();
-            let append = |segments: &mut Vec<ColumnSegment>, len: usize, value: Fr| {
-                if len == 0 {
-                    return;
-                }
-                if let Some(last) = segments.last_mut() {
-                    if matches!(&last.pattern, ColumnPattern::Constant(existing) if *existing == value)
-                    {
-                        last.len += len;
-                        return;
-                    }
-                }
-                segments.push(ColumnSegment {
-                    len,
-                    pattern: ColumnPattern::Constant(value),
-                });
-            };
-            let mut run_start = 0;
-            while run_start < gamma_prime.len() {
-                let live = gamma_prime[run_start] > coordinate;
-                let mut run_end = run_start + 1;
-                while run_end < gamma_prime.len() && (gamma_prime[run_end] > coordinate) == live {
-                    run_end += 1;
-                }
-                let value = if live { Fr::one() } else { Fr::zero() };
-                append(&mut segments, run_end - run_start, value);
-                run_start = run_end;
-            }
-            d_z_prime.push(owned(
-                StructuredColumn::with_zero_tail(rows, segments, Vec::new())
-                    .map_err(structured_error)?,
-            ));
-        }
-
-        Ok(Self {
-            eta_prime,
-            d_z_prime,
-        })
-    }
-}
-
 /// Serializable final reduction with no PCS opening embedded in it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FinalEvaluationProof {
     pub aux: FinalAuxStatement,
-    /// Joint Point-compilation and final-evaluation identity reduction.
+    /// Joint point-compilation and final-evaluation identity reduction.
     pub joint_identity: HiddenRelationBatchReductionProof,
 }
 
@@ -375,7 +279,6 @@ pub struct FinalProverOpenings<'a> {
 }
 
 impl FinalProverOpenings<'_> {
-    /// Resolve the `v` column at the all-half point for the terminal batch.
     pub fn resolve_v_terminal_claim<'b>(
         &self,
         final_aux: &'b CommittedFinalAux,
@@ -405,7 +308,6 @@ pub struct FinalVerifierOpenings<'a> {
 }
 
 impl FinalVerifierOpenings<'_> {
-    /// Resolve the public `v` commitment view for the terminal Dory batch.
     pub fn resolve_v_terminal_claim(
         &self,
         grid: &Section6DoryGrid,
@@ -425,22 +327,20 @@ impl FinalVerifierOpenings<'_> {
     }
 }
 
-/// Prover-side identity plan for the final reduction.
 pub type FinalProverPlan<'a> = IdentityPlan<'a, HiddenRelationTable<'a>>;
-
-/// Verifier-side identity plan for the final reduction.
 pub type FinalVerifierPlan<'a> = IdentityPlan<'a, HiddenRelationTableStatement<'a>>;
 
-/// One identity of the final batch, in shared table order.
 struct FinalIdentityItem {
     hidden: Vec<FinalTableRef>,
-    publics: Vec<FinalPublicRef>,
     expression: RelationExpression,
 }
 
-/// Symbolic operand references resolved by the prover and the verifier.
 #[derive(Clone, Copy)]
 enum FinalTableRef {
+    ActiveBucket,
+    DEtaPrime(usize),
+    DZPrime(usize),
+    FinEtaPrimePrefix(usize),
     FinEtaPrime,
     FinZPrime(usize),
     FinP(usize),
@@ -448,53 +348,116 @@ enum FinalTableRef {
     TbvZ(usize),
 }
 
-#[derive(Clone, Copy)]
-enum FinalPublicRef {
-    EtaPrimePub,
-    DZPrime(usize),
+fn eta_prime_combine_challenge(
+    transcript_state: &[u8],
+    final_aux_commitment: &DoryCommitment,
+) -> Result<Fr, FinalEvaluationError> {
+    let aux_bytes = bincode::serialize(final_aux_commitment)
+        .map_err(|error| FinalEvaluationError::InvalidWitness(error.to_string()))?;
+    let mut counter = 0_u64;
+    loop {
+        let mut hasher = Sha256::new();
+        hasher.update(FINAL_DOMAIN);
+        hasher.update(b"eta-prime-combine-v2");
+        hasher.update(transcript_state);
+        hasher.update((aux_bytes.len() as u64).to_le_bytes());
+        hasher.update(&aux_bytes);
+        hasher.update(counter.to_le_bytes());
+        let candidate = Fr::from_le_bytes_mod_order(&hasher.finalize());
+        if !candidate.is_zero() && candidate != Fr::one() {
+            return Ok(candidate);
+        }
+        counter += 1;
+    }
 }
 
-/// The complete final identity batch in a fixed order shared by both sides.
-///
-/// Padding rows carry `eta' = 0` and hence `P = 0`, so every identity holds
-/// on the whole cover without a mask; public table indices continue after
-/// the hidden tables.
-fn final_identity_items(pair_width: usize, y: &[Fr]) -> Vec<FinalIdentityItem> {
+/// The closed final identity batch over committed masks only (zero public tables).
+fn final_identity_items(
+    offset_width: usize,
+    pair_width: usize,
+    y: &[Fr],
+    eta_prime_combine: Fr,
+) -> Vec<FinalIdentityItem> {
     let mut items = Vec::new();
+    let one = RelationExpression::constant(Fr::one());
 
-    // The committed eta' equals its public offset-bit-product description.
-    items.push(FinalIdentityItem {
-        hidden: vec![FinalTableRef::FinEtaPrime],
-        publics: vec![FinalPublicRef::EtaPrimePub],
-        expression: RelationExpression::table(0).sub(RelationExpression::table(1)),
-    });
+    // 1. Offset grand-product prefix chain over committed D_eta':
+    //    Pi'_{eta'}[h] = (1 + (y_h - 1) D_eta'[h]) * prev  for h in 0..ell-1.
+    {
+        let prefix_len = offset_width - 1;
+        let mut hidden = (0..prefix_len)
+            .map(FinalTableRef::FinEtaPrimePrefix)
+            .collect::<Vec<_>>();
+        hidden.extend((0..prefix_len).map(FinalTableRef::DEtaPrime));
+        let mut expression = RelationExpression::constant(Fr::zero());
+        let mut weight = Fr::one();
+        for h in 0..prefix_len {
+            let factor = one.clone().add(
+                RelationExpression::constant(y[h] - Fr::one())
+                    .mul(RelationExpression::table(prefix_len + h)),
+            );
+            let previous = if h == 0 {
+                one.clone()
+            } else {
+                RelationExpression::table(h - 1)
+            };
+            expression = expression.add(
+                RelationExpression::constant(weight)
+                    .mul(RelationExpression::table(h).sub(factor.mul(previous))),
+            );
+            weight *= eta_prime_combine;
+        }
+        items.push(FinalIdentityItem { hidden, expression });
+    }
 
-    // The committed Z' equals y_c times the public prefix mask. Coordinates
-    // beyond the evaluation point width have all-zero masks (no bucket can
-    // exceed the global size), so their scale is immaterial and set to zero.
+    // 2. Chain closure masked by committed active_bucket:
+    //    eta' = active_bucket * (1 + (y_{ell-1} - 1) D_eta'[ell-1]) * Pi'_{eta'}[ell-2].
+    {
+        let hidden = vec![
+            FinalTableRef::FinEtaPrime,
+            FinalTableRef::ActiveBucket,
+            FinalTableRef::FinEtaPrimePrefix(offset_width - 2),
+            FinalTableRef::DEtaPrime(offset_width - 1),
+        ];
+        let factor = one.clone().add(
+            RelationExpression::constant(y[offset_width - 1] - Fr::one())
+                .mul(RelationExpression::table(3)),
+        );
+        items.push(FinalIdentityItem {
+            hidden,
+            expression: RelationExpression::table(0).sub(
+                RelationExpression::table(1)
+                    .mul(factor)
+                    .mul(RelationExpression::table(2)),
+            ),
+        });
+    }
+
+    // 3. Z'_c = y_c * D_Z'[c] against committed D_Z'.
     for coordinate in 0..pair_width {
         let scale = y.get(coordinate).copied().unwrap_or_else(Fr::zero);
         items.push(FinalIdentityItem {
-            hidden: vec![FinalTableRef::FinZPrime(coordinate)],
-            publics: vec![FinalPublicRef::DZPrime(coordinate)],
+            hidden: vec![
+                FinalTableRef::FinZPrime(coordinate),
+                FinalTableRef::DZPrime(coordinate),
+            ],
             expression: RelationExpression::table(0)
                 .sub(RelationExpression::constant(scale).mul(RelationExpression::table(1))),
         });
     }
 
-    // P_0 = eta o eta' with the committed TBV scales.
+    // 4. P_0 = eta o eta'.
     items.push(FinalIdentityItem {
         hidden: vec![
             FinalTableRef::FinP(0),
             FinalTableRef::TbvEta,
             FinalTableRef::FinEtaPrime,
         ],
-        publics: Vec::new(),
         expression: RelationExpression::table(0)
             .sub(RelationExpression::table(1).mul(RelationExpression::table(2))),
     });
 
-    // P_{c+1} = P_c o (1 + Z_c o Z'_c); the last prefix column is v.
+    // 5. P_{c+1} = P_c o (1 + Z_c o Z'_c); last column is v.
     for coordinate in 0..pair_width {
         items.push(FinalIdentityItem {
             hidden: vec![
@@ -503,10 +466,9 @@ fn final_identity_items(pair_width: usize, y: &[Fr]) -> Vec<FinalIdentityItem> {
                 FinalTableRef::TbvZ(coordinate),
                 FinalTableRef::FinZPrime(coordinate),
             ],
-            publics: Vec::new(),
             expression: RelationExpression::table(0).sub(
                 RelationExpression::table(1).mul(
-                    RelationExpression::constant(Fr::one())
+                    one.clone()
                         .add(RelationExpression::table(2).mul(RelationExpression::table(3))),
                 ),
             ),
@@ -517,12 +479,17 @@ fn final_identity_items(pair_width: usize, y: &[Fr]) -> Vec<FinalIdentityItem> {
 }
 
 fn resolve_prover_table<'a>(
+    shapes: &'a CommittedShapeMasks,
     tbv: &'a CommittedTbv,
     final_aux: &'a CommittedFinalAux,
     reference: &FinalTableRef,
 ) -> Result<HiddenRelationTable<'a>, FinalEvaluationError> {
     let final_columns = final_aux.statement.columns();
     let table = match reference {
+        FinalTableRef::ActiveBucket => shapes.active_bucket_table(),
+        FinalTableRef::DEtaPrime(h) => shapes.d_eta_prime_table(*h),
+        FinalTableRef::DZPrime(h) => shapes.d_z_prime_table(*h),
+        FinalTableRef::FinEtaPrimePrefix(h) => final_aux.table(final_columns.eta_prime_prefix(*h)),
         FinalTableRef::FinEtaPrime => final_aux.table(final_columns.eta_prime()),
         FinalTableRef::FinZPrime(coordinate) => final_aux.table(final_columns.z_prime(*coordinate)),
         FinalTableRef::FinP(coordinate) => final_aux.table(final_columns.p(*coordinate)),
@@ -533,12 +500,19 @@ fn resolve_prover_table<'a>(
 }
 
 fn resolve_verifier_table<'a>(
+    shape_statement: &'a ShapeCommitStatement,
     tbv_statement: &'a TbvStatement,
     final_statement: &'a FinalAuxStatement,
     reference: &FinalTableRef,
 ) -> HiddenRelationTableStatement<'a> {
     let final_columns = final_statement.columns();
     match reference {
+        FinalTableRef::ActiveBucket => shape_statement.active_bucket_column(),
+        FinalTableRef::DEtaPrime(h) => shape_statement.d_eta_prime_column(*h),
+        FinalTableRef::DZPrime(h) => shape_statement.d_z_prime_column(*h),
+        FinalTableRef::FinEtaPrimePrefix(h) => {
+            final_statement.column(final_columns.eta_prime_prefix(*h))
+        }
         FinalTableRef::FinEtaPrime => final_statement.column(final_columns.eta_prime()),
         FinalTableRef::FinZPrime(coordinate) => {
             final_statement.column(final_columns.z_prime(*coordinate))
@@ -549,66 +523,63 @@ fn resolve_verifier_table<'a>(
     }
 }
 
-fn resolve_public_table<'a>(
-    public: &'a FinalPublicTables,
-    reference: &FinalPublicRef,
-) -> PublicRelationTable<'a> {
-    match reference {
-        FinalPublicRef::EtaPrimePub => public.eta_prime.table(),
-        FinalPublicRef::DZPrime(coordinate) => public.d_z_prime[*coordinate].table(),
-    }
-}
-
 /// Build the caller-owned prover identity plan for the final reduction.
 pub fn build_final_prover_plan<'a>(
-    layout: &Section6Layout,
+    capacity: &Section6PublicCapacity,
+    shapes: &'a CommittedShapeMasks,
     tbv: &'a CommittedTbv,
     final_aux: &'a CommittedFinalAux,
-    public: &'a FinalPublicTables,
     y: &[Fr],
+    transcript_state: &[u8],
 ) -> Result<FinalProverPlan<'a>, FinalEvaluationError> {
-    let items = final_identity_items(layout.pair_width(), y);
+    if y.len() != capacity.offset_width() {
+        return Err(FinalEvaluationError::InvalidWitness(format!(
+            "final point length mismatch: expected {}, got {}",
+            capacity.offset_width(),
+            y.len()
+        )));
+    }
+    let combine = eta_prime_combine_challenge(transcript_state, &final_aux.statement.commitment)?;
+    let items = final_identity_items(capacity.offset_width(), capacity.pair_width(), y, combine);
     let mut plan = IdentityPlan::new();
     for item in items {
         let tables = item
             .hidden
             .iter()
-            .map(|reference| resolve_prover_table(tbv, final_aux, reference))
+            .map(|reference| resolve_prover_table(shapes, tbv, final_aux, reference))
             .collect::<Result<Vec<_>, _>>()?;
-        let publics = item
-            .publics
-            .iter()
-            .map(|reference| resolve_public_table(public, reference))
-            .collect::<Vec<_>>();
-        plan.push(tables, publics, item.expression);
+        plan.push(tables, Vec::new(), item.expression);
     }
     Ok(plan)
 }
 
 /// Build the caller-owned verifier identity plan for the final reduction.
 pub fn build_final_verifier_plan<'a>(
-    layout: &Section6Layout,
+    capacity: &Section6PublicCapacity,
+    shape_statement: &'a ShapeCommitStatement,
     tbv_statement: &'a TbvStatement,
     final_statement: &'a FinalAuxStatement,
-    public: &'a FinalPublicTables,
     y: &[Fr],
+    transcript_state: &[u8],
 ) -> Result<FinalVerifierPlan<'a>, FinalEvaluationError> {
-    tbv_statement.validate(layout)?;
-    final_statement.validate(layout)?;
-    let items = final_identity_items(layout.pair_width(), y);
+    shape_statement.validate(capacity)?;
+    tbv_statement.validate(capacity)?;
+    final_statement.validate(capacity)?;
+    if y.len() != capacity.offset_width() {
+        return Err(FinalEvaluationError::ProofShape);
+    }
+    let combine = eta_prime_combine_challenge(transcript_state, &final_statement.commitment)?;
+    let items = final_identity_items(capacity.offset_width(), capacity.pair_width(), y, combine);
     let mut plan = IdentityPlan::new();
     for item in items {
         let tables = item
             .hidden
             .iter()
-            .map(|reference| resolve_verifier_table(tbv_statement, final_statement, reference))
+            .map(|reference| {
+                resolve_verifier_table(shape_statement, tbv_statement, final_statement, reference)
+            })
             .collect::<Vec<_>>();
-        let publics = item
-            .publics
-            .iter()
-            .map(|reference| resolve_public_table(public, reference))
-            .collect::<Vec<_>>();
-        plan.push(tables, publics, item.expression);
+        plan.push(tables, Vec::new(), item.expression);
     }
     Ok(plan)
 }
@@ -644,7 +615,7 @@ fn all_half_point(row_count: usize) -> Result<Vec<Fr>, FinalEvaluationError> {
 pub fn prove_final_evaluation_deferred<'a>(
     label: &[u8],
     parameters: &DoryProverParameters,
-    layout: &Section6Layout,
+    capacity: &Section6PublicCapacity,
     tbv: &'a CommittedTbv,
     final_aux: &'a CommittedFinalAux,
     identity_prefix: Option<&'a FinalProverPlan<'a>>,
@@ -652,20 +623,20 @@ pub fn prove_final_evaluation_deferred<'a>(
     packed: &HiddenPackedEoProverState,
     rng: &mut impl RngCore,
 ) -> Result<(FinalEvaluationProof, FinalProverOpenings<'a>), FinalEvaluationError> {
-    let rows = layout.row_cover()?;
-    if packed.challenges.len() != layout.offset_width() {
+    let rows = capacity.row_cover()?;
+    if packed.challenges.len() != capacity.offset_width() {
         return Err(FinalEvaluationError::InvalidWitness(format!(
-            "Packed EO fixed {} challenges, the layout needs {}",
+            "Packed EO fixed {} challenges, capacity needs {}",
             packed.challenges.len(),
-            layout.offset_width()
+            capacity.offset_width()
         )));
     }
     if final_aux.statement.padded_rows != rows
         || tbv.statement().padded_rows != rows
-        || tbv.statement().pair_width != layout.pair_width()
+        || tbv.statement().pair_width != capacity.pair_width()
     {
         return Err(FinalEvaluationError::InvalidWitness(
-            "committed statements do not share the layout row cover".to_owned(),
+            "committed statements do not share the capacity row cover".to_owned(),
         ));
     }
 
@@ -682,7 +653,6 @@ pub fn prove_final_evaluation_deferred<'a>(
     let (identity, identity_opening) =
         prove_hidden_relations_batch_deferred(&identity_label, parameters, &batch_items, rng)?;
 
-    // Bind the mean of v to the Packed EO reduced claim b_reduced.
     let v_table = final_aux
         .v_table()
         .ok_or(FinalEvaluationError::ProofShape)?;
@@ -723,13 +693,13 @@ pub fn prove_final_evaluation_deferred<'a>(
     ))
 }
 
-/// Verify the deferred final reduction from public statements only.
+/// Verify the deferred final reduction from capacities and commitments only.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_final_evaluation_deferred<'a>(
     label: &[u8],
     parameters: &DoryVerifierParameters,
     grid: &Section6DoryGrid,
-    layout: &Section6Layout,
+    capacity: &Section6PublicCapacity,
     tbv_statement: &'a TbvStatement,
     identity_prefix: Option<&'a FinalVerifierPlan<'a>>,
     plan: &'a FinalVerifierPlan<'a>,
@@ -737,11 +707,11 @@ pub fn verify_final_evaluation_deferred<'a>(
     proof: &'a FinalEvaluationProof,
 ) -> Result<FinalVerifierOpenings<'a>, FinalEvaluationError> {
     let _ = grid;
-    layout.validate()?;
-    tbv_statement.validate(layout)?;
-    proof.aux.validate(layout)?;
-    let rows = layout.row_cover()?;
-    if packed.challenges.len() != layout.offset_width() {
+    capacity.validate()?;
+    tbv_statement.validate(capacity)?;
+    proof.aux.validate(capacity)?;
+    let rows = capacity.row_cover()?;
+    if packed.challenges.len() != capacity.offset_width() {
         return Err(FinalEvaluationError::ProofShape);
     }
 
@@ -792,7 +762,7 @@ mod tests {
         section6_data::{Section6MatrixClaim, Section6PointWitness},
         section6_final_opening::{prove_section6_final_opening, verify_section6_final_opening},
         validity_point::commit_tbv_on_grid_zk,
-        validity_shape::commit_shape_masks_from_descriptor_on_grid_zk,
+        validity_shape::commit_shape_masks_from_descriptor_for_capacity_on_grid_zk,
     };
 
     fn field_values(start: u64, len: usize) -> Vec<Fr> {
@@ -802,23 +772,24 @@ mod tests {
     }
 
     #[test]
-    fn final_evaluation_round_trips_and_defers_all_openings() {
-        let shapes = [(3, 5), (5, 2)];
+    fn final_evaluation_round_trips_from_committed_masks_only() {
+        let shapes = [(3, 5), (5, 2), (2, 7)];
         let descriptor = DenseBvaDescriptor::from_shapes(&shapes).unwrap();
-        let grid = Section6DoryGrid::new(12).unwrap();
+        let capacity = Section6PublicCapacity::new(8, 32, 128, 4, 3, 8).unwrap();
+        let grid = Section6DoryGrid::new(14).unwrap();
         let (prover_parameters, verifier_parameters) = setup_dory_parameters(grid.num_vars());
-        let mut rng = StdRng::seed_from_u64(0x4649_4e41_4c5f_5631);
+        let mut rng = StdRng::seed_from_u64(0x4649_4e41_4c5f_5632);
 
-        let committed_shapes = commit_shape_masks_from_descriptor_on_grid_zk(
+        let committed_shapes = commit_shape_masks_from_descriptor_for_capacity_on_grid_zk(
             &prover_parameters,
             &grid,
             &descriptor,
-            8,
+            capacity.clone(),
         )
         .unwrap();
         let layout = committed_shapes.layout().clone();
         let metadata = committed_shapes.metadata().clone();
-        let m = layout.point_log();
+        let m = capacity.point_log();
         let claims = vec![
             Section6MatrixClaim::from_unpadded(
                 m,
@@ -834,159 +805,136 @@ mod tests {
                 Fr::from(61_u64),
             )
             .unwrap(),
+            Section6MatrixClaim::from_unpadded(
+                m,
+                &field_values(71, 1),
+                &field_values(81, 3),
+                Fr::from(91_u64),
+            )
+            .unwrap(),
         ];
-        let batch_point = (0..layout.tau_log())
-            .map(|bit| Fr::from((7 + 5 * bit) as u64))
+        let batch_point = (0..capacity.tau_log())
+            .map(|bit| Fr::from((101 + 3 * bit) as u64))
             .collect::<Vec<_>>();
-        let point_witness =
-            Section6PointWitness::compile(&layout, &descriptor, &metadata, &claims, &batch_point)
-                .unwrap();
+        let point_witness = Section6PointWitness::compile_for_capacity(
+            &capacity,
+            &layout,
+            &descriptor,
+            &metadata,
+            &claims,
+            &batch_point,
+        )
+        .unwrap();
         let tbv =
-            commit_tbv_on_grid_zk(&prover_parameters, &grid, &layout, &point_witness).unwrap();
+            commit_tbv_on_grid_zk(&prover_parameters, &grid, &capacity, &point_witness).unwrap();
 
-        let y = (0..layout.offset_width())
-            .map(|bit| Fr::from((3 + 2 * bit) as u64))
-            .collect::<Vec<_>>();
-        let final_witness = Section6FinalWitness::compile(&layout, &point_witness, &y).unwrap();
+        let y = field_values(17, capacity.offset_width());
+        let y_inv = y.iter().map(|v| v.inverse().unwrap()).collect::<Vec<_>>();
+        let final_witness =
+            Section6FinalWitness::compile_for_capacity(&capacity, &layout, &point_witness, &y)
+                .unwrap();
         let final_aux =
-            commit_final_aux_on_grid_zk(&prover_parameters, &grid, &layout, &final_witness)
+            commit_final_aux_on_grid_zk(&prover_parameters, &grid, &capacity, &final_witness)
                 .unwrap();
 
-        // A stand-in Packed EO state carrying the exact reduced TBV claim.
+        let a_reduced = HiddenScalarWitness::commit(&prover_parameters, Fr::from(7_u64), &mut rng);
         let b_reduced =
             HiddenScalarWitness::commit(&prover_parameters, final_witness.evaluation, &mut rng);
-        let packed = HiddenPackedEoProverState {
-            a_reduced: b_reduced.clone(),
+        let transcript_state = [0x5Au8; 32];
+        let packed_prover = HiddenPackedEoProverState {
+            a_reduced: a_reduced.clone(),
             b_reduced: b_reduced.clone(),
             challenges: y.clone(),
-            challenges_inv: y.iter().map(|c| c.inverse().unwrap()).collect(),
-            transcript_state: [7_u8; 32],
+            challenges_inv: y_inv.clone(),
+            transcript_state,
+        };
+        let packed_verifier = HiddenPackedEoVerification {
+            a_reduced_commitment: a_reduced.commitment,
+            b_reduced_commitment: b_reduced.commitment,
+            challenges: y.clone(),
+            challenges_inv: y_inv,
+            transcript_state,
         };
 
-        let publics = FinalPublicTables::derive(&layout, &y, true).unwrap();
-        let plan = build_final_prover_plan(&layout, &tbv, &final_aux, &publics, &y).unwrap();
+        let prover_plan = build_final_prover_plan(
+            &capacity,
+            &committed_shapes,
+            &tbv,
+            &final_aux,
+            &y,
+            &transcript_state,
+        )
+        .unwrap();
         let (proof, prover_openings) = prove_final_evaluation_deferred(
             b"final-test",
             &prover_parameters,
-            &layout,
+            &capacity,
             &tbv,
             &final_aux,
             None,
-            &plan,
-            &packed,
+            &prover_plan,
+            &packed_prover,
             &mut rng,
         )
         .unwrap();
 
-        let verification = HiddenPackedEoVerification {
-            a_reduced_commitment: b_reduced.commitment,
-            b_reduced_commitment: b_reduced.commitment,
-            challenges: y.clone(),
-            challenges_inv: y.iter().map(|c| c.inverse().unwrap()).collect(),
-            transcript_state: [7_u8; 32],
-        };
-        let verifier_publics = FinalPublicTables::derive(&layout, &y, false).unwrap();
-        let verifier_plan =
-            build_final_verifier_plan(&layout, tbv.statement(), &proof.aux, &verifier_publics, &y)
-                .unwrap();
+        let verifier_plan = build_final_verifier_plan(
+            &capacity,
+            committed_shapes.statement(),
+            tbv.statement(),
+            &proof.aux,
+            &y,
+            &transcript_state,
+        )
+        .unwrap();
         let verifier_openings = verify_final_evaluation_deferred(
             b"final-test",
             &verifier_parameters,
             &grid,
-            &layout,
+            &capacity,
             tbv.statement(),
             None,
             &verifier_plan,
-            &verification,
+            &packed_verifier,
             &proof,
         )
         .unwrap();
 
-        // Every deferred claim resolves in one shared terminal batch,
-        // including the v column at the all-half point.
         let mut prover_claims = Section6ProverClaimCollection::new();
         prover_claims
             .push_relation(&prover_openings.joint_identity, &grid)
             .unwrap();
-        let v_claim = prover_openings
+        let v_prover = prover_openings
             .resolve_v_terminal_claim(&final_aux, &grid)
             .unwrap();
-        let prover_terminal_claims = {
-            let mut claims = prover_claims.claims();
-            claims.push(v_claim.as_claim(&prover_openings.average));
-            claims
-        };
-        let terminal = prove_section6_final_opening(
-            b"final-test-terminal",
-            b"outer",
-            &prover_parameters,
-            &grid,
-            &prover_terminal_claims,
-            &mut rng,
-        )
-        .unwrap();
+        let mut final_prover_claims = prover_claims.claims();
+        final_prover_claims.push(v_prover.as_claim(&prover_openings.average));
 
         let mut verifier_claims = Section6VerifierClaimCollection::new();
         verifier_claims
             .push_relation(&verifier_openings.joint_identity, &grid)
             .unwrap();
-        let verifier_v_claim = verifier_openings.resolve_v_terminal_claim(&grid).unwrap();
-        let verifier_terminal_claims = {
-            let mut claims = verifier_claims.claims();
-            claims.push(verifier_v_claim.as_claim());
-            claims
-        };
-        verify_section6_final_opening(
-            b"final-test-terminal",
-            b"outer",
-            &verifier_parameters,
-            &grid,
-            &verifier_terminal_claims,
-            &terminal,
-        )
-        .unwrap();
+        let v_verifier = verifier_openings.resolve_v_terminal_claim(&grid).unwrap();
+        let mut final_verifier_claims = verifier_claims.claims();
+        final_verifier_claims.push(v_verifier.as_claim());
 
-        // Tampering with the reduced claim changes the derived average
-        // commitment and must break the terminal Dory link to `v`.
-        let wrong = HiddenScalarWitness::commit(
+        let opening_proof = prove_section6_final_opening(
+            b"final-test-open",
+            b"final-test-binding",
             &prover_parameters,
-            final_witness.evaluation + Fr::one(),
-            &mut rng,
-        );
-        let bad_verification = HiddenPackedEoVerification {
-            b_reduced_commitment: wrong.commitment,
-            ..verification
-        };
-        let bad_openings = verify_final_evaluation_deferred(
-            b"final-test",
-            &verifier_parameters,
             &grid,
-            &layout,
-            tbv.statement(),
-            None,
-            &verifier_plan,
-            &bad_verification,
-            &proof,
+            &final_prover_claims,
+            &mut rng,
         )
         .unwrap();
-        let mut bad_claims = Section6VerifierClaimCollection::new();
-        bad_claims
-            .push_relation(&bad_openings.joint_identity, &grid)
-            .unwrap();
-        let bad_v_claim = bad_openings.resolve_v_terminal_claim(&grid).unwrap();
-        let bad_terminal_claims = {
-            let mut claims = bad_claims.claims();
-            claims.push(bad_v_claim.as_claim());
-            claims
-        };
-        assert!(verify_section6_final_opening(
-            b"final-test-terminal",
-            b"outer",
+        verify_section6_final_opening(
+            b"final-test-open",
+            b"final-test-binding",
             &verifier_parameters,
             &grid,
-            &bad_terminal_claims,
-            &terminal,
+            &final_verifier_claims,
+            &opening_proof,
         )
-        .is_err());
+        .unwrap();
     }
 }

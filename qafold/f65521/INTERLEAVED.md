@@ -46,8 +46,7 @@ all remaining rounds required by the public capacity.
 
 No prefix length is added to the proof. Execution time and memory use can
 depend on the prefix and input data. This optimization assumes a local prover
-whose resource use is private. See the [native comparison](../../benchmarks/qafold/active_prefix/README.md)
-for the tested configurations and proof equality checks.
+whose resource use is private.
 
 ## Bounded storage
 
@@ -148,8 +147,8 @@ wire format; layout/version/parameter mismatches are rejected.
 
 ## Validation and measurement boundary
 
-Evidence is in `validation/qafold-interleaved-20261112/` at repository root.
-Both field backends test:
+The [test instructions](../../README.md#tests-and-builds) cover both field
+backends. The checks include the following.
 
 - Streamed and dense native commits produce the same root and byte-identical
   opening/Decide proofs, including AllRows and Partial query paths.

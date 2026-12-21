@@ -66,6 +66,9 @@ fn reuse_and_reject_substitution() -> Result<()> {
     assert_eq!(public, verifier.public_statement(&expected));
     let mut wire = proof.to_bytes()?;
     let proof = Opening::from_bytes(&wire)?;
+    let mut legacy = wire.clone();
+    legacy[MAGIC.len() - 1] = 2;
+    assert!(Opening::from_bytes(&legacy).is_err());
     assert!(Proof::from_bytes(&wire).is_err());
     assert!(Opening::from_bytes(&proof.large.to_bytes()?).is_err());
     wire.push(0);
@@ -76,10 +79,11 @@ fn reuse_and_reject_substitution() -> Result<()> {
         (verified.authenticated_roots, verified.native_openings),
         (5, 2)
     );
-    let mut wrong_dimension = proof.clone();
-    let dimension_index = model.schema.widths()[0] - 2;
-    wrong_dimension.reduction.evaluations[dimension_index].0[0] ^= 1;
-    assert!(check_opening(&wrong_dimension).is_err());
+    for index in model.schema.dims()..model.schema.widths()[0] {
+        let mut wrong_dimension = proof.clone();
+        wrong_dimension.reduction.evaluations[index].0[0] ^= 1;
+        assert!(check_opening(&wrong_dimension).is_err());
+    }
     let other = claims(5)?;
     assert!(verifier.verify(&other, &proof).is_err());
     let mut bad = input.clone();
@@ -139,7 +143,7 @@ fn shape_root_binds_exact_dimensions_before_padding() -> Result<()> {
     let schema = Schema::from(cap);
     let aux = AuxPcs::profile(schema.rows(), schema.widths(), None)?;
     let table = schema.shape(&Layout::new(&[Shape { rows: 31, cols: 31 }])?);
-    let k = table.len() - 2;
+    let k = schema.dims();
     assert_eq!(table[k][0], F::from_u64(31));
     assert!(
         table[k..]
@@ -147,9 +151,9 @@ fn shape_root_binds_exact_dimensions_before_padding() -> Result<()> {
             .all(|c| c[1..].iter().all(|x| *x == F::zero()))
     );
     let root = schema.commit(&aux, &table)?.root();
-    for axis in [k, k + 1] {
+    for axis in k..table.len() {
         let mut other = table.clone();
-        other[axis][0] = F::from_u64(32);
+        other[axis][0] += F::one();
         assert_ne!(root, schema.commit(&aux, &other)?.root());
     }
     Ok(())
@@ -189,11 +193,119 @@ fn direct_ligero_model_capacities() -> Result<()> {
             &proof,
         )?;
         let expected = match (slots, B::MODULUS) {
-            (512, _) => (7, 1794712),
-            (1024, 65521) => (8, 2900632),
-            _ => (7, 2122440),
+            (512, _) => (7, 1811096),
+            (1024, 65521) => (8, 2933400),
+            _ => (7, 2138824),
         };
         assert_eq!((pcs.interleave_log(), proof.len()), expected);
     }
+    Ok(())
+}
+
+#[test]
+fn accepts_zero_and_minus_one_query_coordinates() -> Result<()> {
+    let (cap, cfg) = profile();
+    let shapes = [Shape { rows: 17, cols: 9 }, Shape { rows: 4, cols: 4 }];
+    let pp = Parameters::new_hidden(&shapes, cfg, cap)?;
+    let vals = pp.layout.encode(&[vec![3; 153], vec![-2; 16]])?;
+    let committed = pp.commit_recomputed(vals.clone())?;
+    let (model, _) = Model::issue(pp, cap, committed.statement.clone(), Salts::random())?;
+    let claims = tbv::evaluate_claims(
+        &model.pp.layout,
+        &vals,
+        &[
+            (
+                vec![F::zero(), -F::one(), F::zero(), F::one(), -F::one()],
+                vec![-F::one(), F::zero(), F::zero(), F::one()],
+            ),
+            (vec![F::zero(), -F::one()], vec![-F::one(), F::zero()]),
+        ],
+    )?;
+    let (proof, _) = model.prove(committed, &claims, Salts::random())?;
+    model.verify(&claims, &proof)?;
+    Ok(())
+}
+
+#[test]
+fn rejects_nonzero_inactive_claim_values_and_points() -> Result<()> {
+    let (cap, cfg) = profile();
+    let shapes = [Shape { rows: 17, cols: 9 }, Shape { rows: 4, cols: 4 }];
+    let pp = Parameters::new_hidden(&shapes, cfg, cap)?;
+    let vals = pp.layout.encode(&[vec![3; 153], vec![-2; 16]])?;
+    let committed = pp.commit_recomputed(vals.clone())?;
+    let (model, _) = Model::issue(pp, cap, committed.statement.clone(), Salts::random())?;
+    let claims = tbv::evaluate_claims(
+        &model.pp.layout,
+        &vals,
+        &[
+            (vec![F::from_u64(3); 5], vec![F::from_u64(5); 4]),
+            (vec![F::from_u64(7); 2], vec![F::from_u64(11); 2]),
+        ],
+    )?;
+    let s = model.schema;
+    let (x_honest, v_honest) = s.inputs(&model.pp.layout, &claims)?;
+    let salts = Salts::random();
+
+    // Attack 1: shift v[0] by -delta and inject +delta into inactive row j = slots
+    // (where xi[slots] == xi[0] == 1 for every batch challenge).
+    let mut v_forged = v_honest.clone();
+    let delta = F::from_u64(42);
+    v_forged[0][0] = v_forged[0][0] - delta;
+    v_forged[0][s.slots] = delta;
+    let cx = s.commit(&model.aux, &x_honest)?;
+    let cv = s.commit(&model.aux, &v_forged)?;
+    let (mut t, batch) = model.start(model.expected([cx.root(), cv.root()], &salts));
+    let xi: Vec<_> = (0..claims.len())
+        .map(|i| monomial_weight(i, &batch))
+        .collect();
+    let query = tbv::projection(&model.pp.layout, &claims, &xi)?;
+    let initial = query.claim;
+    t.scalar(b"s6/combined", initial);
+    let (large, _) = model.pp.prove_query(
+        model.pp.commit_recomputed(vals.clone())?,
+        query,
+        t.clone(),
+        ProverProfile::default(),
+    )?;
+    let (_, y) = eo::replay(
+        &large.eo,
+        model.pp.layout.logical,
+        1 << model.pp.config.packed_log,
+        initial,
+        &mut t,
+    )?;
+    let trace = s.trace(&model.pp.layout, &x_honest, &xi, &y);
+    let cg = s.commit(&model.aux, &trace)?;
+    t.bytes(b"s6/trace", &cg.root());
+    let totals = [large.eo.query.field()?, initial];
+    let shape = s.shape(&model.pp.layout);
+    assert!(
+        reduction::prove(
+            &mut t.clone(),
+            s,
+            [shape.clone(), x_honest.clone(), v_forged, trace.clone()],
+            &batch,
+            &y,
+            totals,
+        )
+        .is_err(),
+        "forged nonzero inactive C_V row must be rejected"
+    );
+
+    // Attack 2: inject a nonzero entry into an inactive row of C_X (row = slots - 1).
+    let mut x_forged = x_honest;
+    x_forged[0][s.slots - 1] = F::from_u64(13);
+    assert!(
+        reduction::prove(
+            &mut t,
+            s,
+            [shape, x_forged, v_honest, trace],
+            &batch,
+            &y,
+            totals,
+        )
+        .is_err(),
+        "forged nonzero inactive C_X row must be rejected"
+    );
     Ok(())
 }

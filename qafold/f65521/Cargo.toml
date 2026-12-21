@@ -37,3 +37,14 @@ required-features = ["encoding-profile"]
 [[example]]
 name = "section6"
 required-features = ["section6"]
+
+[[bench]]
+name = "qafold_native_8bit"
+path = "../../benchmarks/qafold/benches/qafold_native_8bit.rs"
+harness = false
+
+[[bench]]
+name = "qafold_section6_8bit"
+path = "../../benchmarks/qafold/benches/qafold_section6_8bit.rs"
+harness = false
+required-features = ["section6"]

@@ -89,7 +89,7 @@ impl<'a> Relation<'a> {
     fn new(t: &mut Transcript, s: Schema, lookup: Lookup, y: &'a [F]) -> Self {
         let lookup_mix = std::array::from_fn(|_| t.nonzero(b"s6/leaf-mix"));
         let value_mix = t.nonzero(b"s6/value-mix");
-        let constraints = (0..=s.factors().div_ceil(2))
+        let constraints = (0..=1 + s.factors().div_ceil(2))
             .map(|_| t.nonzero(b"s6/constraint"))
             .collect();
         let row_point = (0..s.log()).map(|_| t.challenge(b"s6/row")).collect();
@@ -153,9 +153,14 @@ impl<'a> Relation<'a> {
                 running = accum[h / 2];
             }
         }
+        let mut inactive_inputs = c.v;
+        for (&w, &coord) in self.lookup.tuple[2..].iter().zip(c.x) {
+            inactive_inputs += w * coord;
+        }
+        residual += (F::one() - d[0]) * inactive_inputs * *self.constraints.last().unwrap();
         let tail = &row[row.len() - 2..];
         running
-            + self.value_mix * c.v * c.xi
+            + self.value_mix * d[0] * c.v * c.xi
             + tail[0] * self.mix(self.lookup.leaves(&c))
             + tail[1] * residual
     }

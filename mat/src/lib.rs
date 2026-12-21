@@ -1,6 +1,5 @@
-/// Matrix utilities shared by ParComm protocols.
-///
-#[allow(unused)]
+//! Matrix utilities shared by ParComm protocols.
+
 #[macro_use]
 extern crate derivative;
 #[macro_use]

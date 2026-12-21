@@ -1,3 +1,5 @@
+//! Deterministic vector inputs and field challenges for tests and benchmarks.
+
 use crate::MyInt;
 use ark_ff::PrimeField;
 use ark_std::rand::{rngs::StdRng, SeedableRng};

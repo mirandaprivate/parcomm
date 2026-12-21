@@ -1,3 +1,5 @@
+//! Bucket layouts, inner products, and even-odd folds for the SmartPC path.
+
 use crate::MyInt;
 use ark_ff::PrimeField;
 use rayon::prelude::*;

@@ -1,3 +1,5 @@
+//! Tensor basis vectors represented as scaled power-of-two buckets.
+
 use ark_ff::PrimeField;
 use rayon::prelude::*;
 

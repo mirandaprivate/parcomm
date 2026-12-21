@@ -10,7 +10,6 @@
 #![deny(unused_comparisons, bare_trait_objects, unused_must_use)]
 #![forbid(unsafe_code)]
 
-#[allow(unused)]
 #[macro_use]
 extern crate derivative;
 #[macro_use]

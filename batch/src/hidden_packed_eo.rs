@@ -297,6 +297,16 @@ impl<'a, R: RngCore> HidingChallengeDriver<'a, R> {
         Ok((challenge_ark, challenge_inv))
     }
 
+    fn sample_packed_challenge(&mut self) -> Result<(Fr, Fr), String> {
+        let stride_log = self.packing_stride.ilog2() as usize;
+        let challenge = challenge_packed_admissible(&mut self.transcript, stride_log);
+        let challenge_ark = Fr::from(challenge);
+        let challenge_inv = challenge_ark
+            .inverse()
+            .ok_or_else(|| "transcript returned zero challenge".to_owned())?;
+        Ok((challenge_ark, challenge_inv))
+    }
+
     fn into_output(self) -> Result<HidingChallengeOutput, String> {
         Ok(HidingChallengeOutput {
             transcript_state: self.transcript.state(),
@@ -353,7 +363,7 @@ impl<R: RngCore> PackedEoChallengeTranscript<Fr> for HidingChallengeDriver<'_, R
                 .iter()
                 .map(|witness| &witness.commitment),
         );
-        let (challenge, challenge_inv) = self.sample_challenge()?;
+        let (challenge, challenge_inv) = self.sample_packed_challenge()?;
         let mut power = challenge;
         let mut inverse_power = challenge_inv;
         for _ in 0..self.packing_stride.ilog2() {
@@ -459,6 +469,52 @@ where
     let logical_len = BvaSource::<Entry>::layout(source).logical_len();
     let packing_stride = packing_stride_for_bit_width::<Fr>(logical_len, bit_width)
         .map_err(|_| HiddenPackedEoProverError::Protocol(HiddenPackedEoError::Shape))?;
+    prove_with_reduction(
+        parameters,
+        logical_len,
+        claimed,
+        bit_width,
+        packing_stride,
+        matrix_commitment,
+        outer_binding,
+        rng,
+        |driver| {
+            PackedEoLiteBulletProof::prove_shortint_streaming_with_commitment_transcript::<Entry, S>(
+                source, tbv, claimed, bit_width, driver,
+            )
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_with_reduction<E>(
+    parameters: &DoryProverParameters,
+    logical_len: usize,
+    claimed: Fr,
+    bit_width: usize,
+    packing_stride: usize,
+    matrix_commitment: &DoryCommitment,
+    outer_binding: &[u8],
+    rng: &mut impl RngCore,
+    reduction: impl FnOnce(
+        &mut dyn PackedEoChallengeTranscript<Fr>,
+    ) -> Result<
+        (
+            PackedEoLiteBulletProof<Fr>,
+            PaddingWorkCounters,
+            StreamingEoProfile,
+        ),
+        StreamingEoError<E>,
+    >,
+) -> Result<
+    (
+        HiddenPackedEoProof,
+        HiddenPackedEoProverState,
+        PaddingWorkCounters,
+        StreamingEoProfile,
+    ),
+    HiddenPackedEoProverError<E>,
+> {
     let mut driver = HidingChallengeDriver::new(
         parameters,
         rng,
@@ -470,14 +526,7 @@ where
         outer_binding,
     );
     let (private_fold, counters, profile) =
-        PackedEoLiteBulletProof::prove_shortint_streaming_with_commitment_transcript::<Entry, S>(
-            source,
-            tbv,
-            claimed,
-            bit_width,
-            &mut driver,
-        )
-        .map_err(HiddenPackedEoProverError::Streaming)?;
+        reduction(&mut driver).map_err(HiddenPackedEoProverError::Streaming)?;
     let output = driver
         .into_output()
         .map_err(|_| HiddenPackedEoProverError::Protocol(HiddenPackedEoError::Shape))?;
@@ -517,6 +566,134 @@ where
     identity_witnesses.push(b_reduced.clone());
     let linear_expression = scalar_identity_linear_expression(
         claimed,
+        packing_stride,
+        &output.challenges,
+        identity_witnesses.len(),
+    )
+    .map_err(HiddenPackedEoProverError::Protocol)?;
+    let linear_witness =
+        combine_hidden_linear_witness(parameters, &identity_witnesses, &linear_expression)
+            .map_err(HiddenPackedEoError::from)
+            .map_err(HiddenPackedEoProverError::Protocol)?;
+    let multiplication_expression = scalar_identity_multiplication_expression();
+    let scalar_identity = prove_hidden_scalar_relation(
+        &transcript_state,
+        parameters,
+        &[linear_witness, a_reduced.clone(), b_reduced.clone()],
+        &multiplication_expression,
+        rng,
+    )
+    .map_err(HiddenPackedEoError::from)
+    .map_err(HiddenPackedEoProverError::Protocol)?;
+
+    Ok((
+        HiddenPackedEoProof {
+            packing_stride,
+            packed_positive_commitments,
+            packed_negative_commitments,
+            binary_round_commitments,
+            a_reduced_commitment: a_reduced.commitment,
+            b_reduced_commitment: b_reduced.commitment,
+            scalar_identity,
+        },
+        HiddenPackedEoProverState {
+            a_reduced,
+            b_reduced,
+            challenges: output.challenges,
+            challenges_inv: output.challenges_inv,
+            transcript_state,
+        },
+        counters,
+        profile,
+    ))
+}
+
+/// Reduce a hidden Packed EO claim whose initial inner-product value `c` is
+/// itself hidden behind a Pedersen commitment `C_c`.
+#[allow(clippy::too_many_arguments)]
+pub fn prove_hidden_packed_shortint_reduction_hidden_claim<Entry, S>(
+    parameters: &DoryProverParameters,
+    source: &mut S,
+    tbv: &TensorBasisVector<Fr>,
+    claimed: &HiddenScalarWitness,
+    bit_width: usize,
+    matrix_commitment: &DoryCommitment,
+    outer_binding: &[u8],
+    rng: &mut impl RngCore,
+) -> Result<
+    (
+        HiddenPackedEoProof,
+        HiddenPackedEoProverState,
+        PaddingWorkCounters,
+        StreamingEoProfile,
+    ),
+    HiddenPackedEoProverError<S::Error>,
+>
+where
+    Entry: BvaInteger,
+    S: BvaSource<Entry>,
+{
+    let logical_len = BvaSource::<Entry>::layout(source).logical_len();
+    let packing_stride = packing_stride_for_bit_width::<Fr>(logical_len, bit_width)
+        .map_err(|_| HiddenPackedEoProverError::Protocol(HiddenPackedEoError::Shape))?;
+    let transcript = packed_eo_transcript_hidden_claim(
+        logical_len,
+        packing_stride,
+        bit_width,
+        &claimed.commitment,
+        matrix_commitment,
+        outer_binding,
+    );
+    let mut driver =
+        HidingChallengeDriver::with_transcript(parameters, rng, packing_stride, transcript);
+    let (private_fold, counters, profile) =
+        PackedEoLiteBulletProof::prove_shortint_streaming_with_commitment_transcript::<Entry, S>(
+            source,
+            tbv,
+            claimed.value,
+            bit_width,
+            &mut driver,
+        )
+        .map_err(HiddenPackedEoProverError::Streaming)?;
+    let output = driver
+        .into_output()
+        .map_err(|_| HiddenPackedEoProverError::Protocol(HiddenPackedEoError::Shape))?;
+    let transcript_state = output.transcript_state;
+    if output.a_reduced.value != private_fold.a_reduced
+        || output.b_reduced.value != private_fold.b_reduced
+    {
+        return Err(HiddenPackedEoProverError::Protocol(
+            HiddenPackedEoError::Shape,
+        ));
+    }
+    let packed_positive_commitments = output
+        .packed_positive
+        .iter()
+        .map(|witness| witness.commitment)
+        .collect::<Vec<_>>();
+    let packed_negative_commitments = output
+        .packed_negative
+        .iter()
+        .map(|witness| witness.commitment)
+        .collect::<Vec<_>>();
+    let binary_round_commitments = output
+        .binary_rounds
+        .iter()
+        .map(|(iota, rho)| (iota.commitment, rho.commitment))
+        .collect::<Vec<_>>();
+    let a_reduced = output.a_reduced;
+    let b_reduced = output.b_reduced;
+    let mut identity_witnesses = Vec::with_capacity(private_fold.field_element_count() + 1);
+    identity_witnesses.push(claimed.clone());
+    identity_witnesses.extend(output.packed_positive);
+    identity_witnesses.extend(output.packed_negative);
+    for (iota, rho) in output.binary_rounds {
+        identity_witnesses.push(iota);
+        identity_witnesses.push(rho);
+    }
+    identity_witnesses.push(a_reduced.clone());
+    identity_witnesses.push(b_reduced.clone());
+    let linear_expression = scalar_identity_linear_expression_hidden_claim(
         packing_stride,
         &output.challenges,
         identity_witnesses.len(),
@@ -759,6 +936,29 @@ pub fn verify_hidden_packed_i8_reduction(
 ) -> Result<HiddenPackedEoVerification, HiddenPackedEoError> {
     let expected_stride = packing_stride_for_bit_width::<Fr>(logical_len, bit_width)
         .map_err(|_| HiddenPackedEoError::Shape)?;
+    verify_with_stride(
+        parameters,
+        matrix_commitment,
+        logical_len,
+        claimed,
+        bit_width,
+        outer_binding,
+        proof,
+        expected_stride,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_with_stride(
+    parameters: &DoryVerifierParameters,
+    matrix_commitment: &DoryCommitment,
+    logical_len: usize,
+    claimed: Fr,
+    bit_width: usize,
+    outer_binding: &[u8],
+    proof: &HiddenPackedEoProof,
+    expected_stride: usize,
+) -> Result<HiddenPackedEoVerification, HiddenPackedEoError> {
     if proof.packing_stride != expected_stride
         || proof.packed_positive_commitments.len() != expected_stride - 1
         || proof.packed_negative_commitments.len() != expected_stride - 1
@@ -786,6 +986,79 @@ pub fn verify_hidden_packed_i8_reduction(
     identity_commitments.push(proof.b_reduced_commitment);
     let linear_expression = scalar_identity_linear_expression(
         claimed,
+        expected_stride,
+        &replay.challenges,
+        identity_commitments.len(),
+    )?;
+    let linear_commitment =
+        combine_hidden_linear_commitments(parameters, &identity_commitments, &linear_expression)?;
+    verify_hidden_scalar_relation(
+        &replay.transcript_state,
+        parameters,
+        &[
+            linear_commitment,
+            proof.a_reduced_commitment,
+            proof.b_reduced_commitment,
+        ],
+        &scalar_identity_multiplication_expression(),
+        &proof.scalar_identity,
+    )?;
+
+    Ok(HiddenPackedEoVerification {
+        a_reduced_commitment: proof.a_reduced_commitment,
+        b_reduced_commitment: proof.b_reduced_commitment,
+        challenges: replay.challenges,
+        challenges_inv: replay.challenges_inv,
+        transcript_state: replay.transcript_state,
+    })
+}
+
+/// Wide inputs are restricted to the standalone EO experiment.
+#[cfg(feature = "bench-bitwidth")]
+pub mod bitwidth;
+
+/// Verify a hidden Packed EO reduction whose initial aggregate claim `c` is
+/// hidden behind `claimed_commitment`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_hidden_packed_reduction_hidden_claim(
+    parameters: &DoryVerifierParameters,
+    matrix_commitment: &DoryCommitment,
+    logical_len: usize,
+    claimed_commitment: Bn254G1,
+    bit_width: usize,
+    outer_binding: &[u8],
+    proof: &HiddenPackedEoProof,
+) -> Result<HiddenPackedEoVerification, HiddenPackedEoError> {
+    let expected_stride = packing_stride_for_bit_width::<Fr>(logical_len, bit_width)
+        .map_err(|_| HiddenPackedEoError::Shape)?;
+    if proof.packing_stride != expected_stride
+        || proof.packed_positive_commitments.len() != expected_stride - 1
+        || proof.packed_negative_commitments.len() != expected_stride - 1
+        || proof.binary_round_commitments.len() != (logical_len / expected_stride).ilog2() as usize
+    {
+        return Err(HiddenPackedEoError::Shape);
+    }
+    let transcript = packed_eo_transcript_hidden_claim(
+        logical_len,
+        expected_stride,
+        bit_width,
+        &claimed_commitment,
+        matrix_commitment,
+        outer_binding,
+    );
+    let replay =
+        replay_commitment_transcript_with(transcript, logical_len, expected_stride, proof)?;
+    let mut identity_commitments = Vec::with_capacity(proof.scalar_commitment_count() + 1);
+    identity_commitments.push(claimed_commitment);
+    identity_commitments.extend(proof.packed_positive_commitments.iter().copied());
+    identity_commitments.extend(proof.packed_negative_commitments.iter().copied());
+    for &(iota, rho) in &proof.binary_round_commitments {
+        identity_commitments.push(iota);
+        identity_commitments.push(rho);
+    }
+    identity_commitments.push(proof.a_reduced_commitment);
+    identity_commitments.push(proof.b_reduced_commitment);
+    let linear_expression = scalar_identity_linear_expression_hidden_claim(
         expected_stride,
         &replay.challenges,
         identity_commitments.len(),
@@ -956,7 +1229,7 @@ fn replay_commitment_transcript(
     outer_binding: &[u8],
     proof: &HiddenPackedEoProof,
 ) -> Result<TranscriptReplay, HiddenPackedEoError> {
-    let mut transcript = packed_eo_transcript(
+    let transcript = packed_eo_transcript(
         logical_len,
         packing_stride,
         bit_width,
@@ -964,6 +1237,15 @@ fn replay_commitment_transcript(
         matrix_commitment,
         outer_binding,
     );
+    replay_commitment_transcript_with(transcript, logical_len, packing_stride, proof)
+}
+
+fn replay_commitment_transcript_with(
+    mut transcript: Blake2bTranscript<JoltFr>,
+    logical_len: usize,
+    packing_stride: usize,
+    proof: &HiddenPackedEoProof,
+) -> Result<TranscriptReplay, HiddenPackedEoError> {
     append_commitments(
         &mut transcript,
         b"packed_positive",
@@ -974,11 +1256,11 @@ fn replay_commitment_transcript(
         b"packed_negative",
         proof.packed_negative_commitments.iter(),
     );
-    let packed_challenge = Fr::from(challenge_nonzero(&mut transcript));
+    let stride_log = packing_stride.ilog2() as usize;
+    let packed_challenge = Fr::from(challenge_packed_admissible(&mut transcript, stride_log));
     let packed_challenge_inv = packed_challenge
         .inverse()
         .ok_or(HiddenPackedEoError::ZeroChallenge)?;
-    let stride_log = packing_stride.ilog2() as usize;
     let mut challenges = Vec::with_capacity(logical_len.ilog2() as usize);
     let mut challenges_inv = Vec::with_capacity(logical_len.ilog2() as usize);
     let mut power = packed_challenge;
@@ -1007,6 +1289,53 @@ fn replay_commitment_transcript(
         challenges,
         challenges_inv,
     })
+}
+
+fn scalar_identity_linear_expression_hidden_claim(
+    packing_stride: usize,
+    challenges: &[Fr],
+    witness_count: usize,
+) -> Result<RelationExpression, HiddenPackedEoError> {
+    let stride_log = packing_stride.ilog2() as usize;
+    if challenges.len() < stride_log {
+        return Err(HiddenPackedEoError::Shape);
+    }
+    let packed_challenge = challenges[0];
+    let packed_challenge_inv = packed_challenge
+        .inverse()
+        .ok_or(HiddenPackedEoError::ZeroChallenge)?;
+    let packed_len = packing_stride - 1;
+    let binary_round_count = challenges.len() - stride_log;
+    let expected_count = 1 + 2 * packed_len + 2 * binary_round_count + 2;
+    if witness_count != expected_count {
+        return Err(HiddenPackedEoError::Shape);
+    }
+    let mut terms = vec![RelationExpression::table(0)];
+    let mut positive_power = packed_challenge;
+    let mut negative_power = packed_challenge_inv;
+    for offset in 0..packed_len {
+        terms.push(
+            RelationExpression::table(1 + offset).mul(RelationExpression::constant(positive_power)),
+        );
+        terms.push(
+            RelationExpression::table(1 + packed_len + offset)
+                .mul(RelationExpression::constant(negative_power)),
+        );
+        positive_power *= packed_challenge;
+        negative_power *= packed_challenge_inv;
+    }
+    let mut index = 1 + 2 * packed_len;
+    for challenge in &challenges[stride_log..] {
+        let challenge_inv = challenge
+            .inverse()
+            .ok_or(HiddenPackedEoError::ZeroChallenge)?;
+        terms.push(RelationExpression::table(index).mul(RelationExpression::constant(*challenge)));
+        terms.push(
+            RelationExpression::table(index + 1).mul(RelationExpression::constant(challenge_inv)),
+        );
+        index += 2;
+    }
+    balanced_sum(terms).ok_or(HiddenPackedEoError::Shape)
 }
 
 fn scalar_identity_linear_expression(
@@ -1100,6 +1429,30 @@ fn packed_eo_transcript(
     transcript
 }
 
+#[allow(clippy::too_many_arguments)]
+fn packed_eo_transcript_hidden_claim(
+    logical_len: usize,
+    packing_stride: usize,
+    bit_width: usize,
+    claimed_commitment: &Bn254G1,
+    matrix_commitment: &DoryCommitment,
+    outer_binding: &[u8],
+) -> Blake2bTranscript<JoltFr> {
+    let mut transcript = Blake2bTranscript::<JoltFr>::new(b"pc_hidden_peo_hidden_claim_v1");
+    transcript.append(&Label(b"packed_eo_statement"));
+    transcript.append_labeled(b"logical_len", &U64Word(logical_len as u64));
+    transcript.append_labeled(b"packing_stride", &U64Word(packing_stride as u64));
+    transcript.append_labeled(b"bit_width", &U64Word(bit_width as u64));
+    transcript.append_labeled(b"claimed_commitment", claimed_commitment);
+    transcript.append_labeled(b"matrix_commitment", matrix_commitment);
+    transcript.append(&LabelWithCount(
+        b"outer_binding",
+        outer_binding.len() as u64,
+    ));
+    transcript.append_bytes(outer_binding);
+    transcript
+}
+
 fn append_commitments<'a>(
     transcript: &mut Blake2bTranscript<JoltFr>,
     label: &'static [u8],
@@ -1112,11 +1465,43 @@ fn append_commitments<'a>(
     }
 }
 
+/// Sample a challenge in `F \ {0, -1}` so both inversion and standard-MLE
+/// normalization (`1 / (1 + y^{-1})`) are always defined.
 fn challenge_nonzero(transcript: &mut Blake2bTranscript<JoltFr>) -> JoltFr {
+    let neg_one = JoltFr::from(-Fr::one());
     let mut retry = 0_u64;
     loop {
         let challenge = transcript.challenge();
-        if !challenge.is_zero() {
+        if !challenge.is_zero() && challenge != neg_one {
+            return challenge;
+        }
+        retry += 1;
+        transcript.append_labeled(b"challenge_retry", &U64Word(retry));
+    }
+}
+
+/// Sample a packed challenge `y_0` so `y_0 != 0` and none of the squaring
+/// powers `y_0^{2^k}` (`0 <= k < stride_log`) equals `-1`.
+fn challenge_packed_admissible(
+    transcript: &mut Blake2bTranscript<JoltFr>,
+    stride_log: usize,
+) -> JoltFr {
+    let neg_one = JoltFr::from(-Fr::one());
+    let mut retry = 0_u64;
+    loop {
+        let challenge = transcript.challenge();
+        let mut admissible = !challenge.is_zero();
+        if admissible {
+            let mut power = challenge;
+            for _ in 0..stride_log {
+                if power == neg_one {
+                    admissible = false;
+                    break;
+                }
+                power *= power;
+            }
+        }
+        if admissible {
             return challenge;
         }
         retry += 1;
@@ -1263,6 +1648,63 @@ mod tests {
             proof.scalar_commitment_count(),
             2 * proof.packing_stride - 2 + 2 * proof.binary_round_commitments.len() + 2
         );
+    }
+
+    #[test]
+    fn hidden_packed_eo_hidden_claim_round_trips_and_rejects_wrong_commitment() {
+        let (mut source, tbv, claimed) = fixture();
+        let (prover, verifier) = setup_dory_parameters(7);
+        let committed = commit_bva_i8_streaming(&prover, &source, 8).unwrap();
+        let matrix_commitment = committed.commitment.clone();
+        let mut rng = StdRng::seed_from_u64(0x4849_4444_454e_32);
+        let claimed_witness = HiddenScalarWitness::commit(&prover, claimed, &mut rng);
+
+        let (proof, claims, _, _) = prove_hidden_packed_shortint_reduction_hidden_claim::<i8, _>(
+            &prover,
+            &mut source,
+            &tbv,
+            &claimed_witness,
+            8,
+            &matrix_commitment,
+            b"section-6-hidden-claim",
+            &mut rng,
+        )
+        .unwrap();
+        let (bva_opening, _) =
+            prove_hidden_bva_opening_profiled(&prover, &source, &committed, &claims, &mut rng)
+                .unwrap();
+
+        let verification = verify_hidden_packed_reduction_hidden_claim(
+            &verifier,
+            &matrix_commitment,
+            source.layout.logical_len(),
+            claimed_witness.commitment,
+            8,
+            b"section-6-hidden-claim",
+            &proof,
+        )
+        .unwrap();
+        verify_hidden_bva_opening_profiled(
+            &verifier,
+            &matrix_commitment,
+            source.layout.logical_len(),
+            &verification,
+            &bva_opening,
+        )
+        .unwrap();
+
+        // A commitment to a different claimed value must be rejected.
+        let wrong_claim = HiddenScalarWitness::commit(&prover, claimed + Fr::one(), &mut rng);
+        assert!(verify_hidden_packed_reduction_hidden_claim(
+            &verifier,
+            &matrix_commitment,
+            source.layout.logical_len(),
+            wrong_claim.commitment,
+            8,
+            b"section-6-hidden-claim",
+            &proof,
+        )
+        .is_err());
     }
 
     #[test]

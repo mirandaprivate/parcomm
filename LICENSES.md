@@ -6,6 +6,10 @@ its LICENSE, NOTICE and THIRD_PARTY.md are retained in
 MIT/Apache-2.0 license and original source attribution. These benchmark additions
 do not relicense upstream code.
 
+The [patched Binius64 source](third_party/binius64/README.md) retains
+[LICENSE-MIT.txt](third_party/binius64/LICENSE-MIT.txt) and
+[LICENSE-Apache-2.0.txt](third_party/binius64/LICENSE-Apache-2.0.txt).
+
 Preserve the license files bundled with each dependency. Jolt's server snapshot
 includes LICENSE-MIT and LICENSE-APACHE; the patched ark-ec crate includes both
 licenses and PATCHES.md. The QAFold backend includes LICENSE_MIT and its source

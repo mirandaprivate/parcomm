@@ -104,9 +104,9 @@ warning: function `run_8b_i16_from_args` is never used
 
 llama_pipeline_output_mode=detailed
 pipeline=llama8b-i8-safetensors-to-memory
-model_source=/home/mscong1/git/model-data/Llama-3.1-8B-W8A8
+model_source=$HOME/git/model-data/Llama-3.1-8B-W8A8
 python_executable=python3
-python_converter=/home/mscong1/git/parcomm/preprocessing/modelconvert.py
+python_converter=$HOME/git/parcomm/preprocessing/modelconvert.py
 conversion_transport=python_stdout_active_prefix
 bva_storage=contiguous_in_memory_i8
 bva_disk_materialized=false
@@ -145,7 +145,7 @@ family=model
 model_preset=llama8b-i8
 matrix_count=291
 input_kind=in_memory_safetensors_bva
-source_checkpoint=/home/mscong1/git/model-data/Llama-3.1-8B-W8A8
+source_checkpoint=$HOME/git/model-data/Llama-3.1-8B-W8A8
 bva_disk_materialized=false
 streamed_bva_entries=8053329920
 streamed_bva_bytes=8053329920
@@ -456,7 +456,7 @@ bva_disk_artifacts_after=1
 bva_disk_bytes_written=0
 in_memory_pipeline_verified=true
 llama8b_pipeline_total_seconds=206.260883
-	Command being timed: "/home/mscong1/.cargo/bin/rustup run nightly-2026-03-21 cargo bench --offline --locked --config /home/mscong1/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_8bit"
+	Command being timed: "$HOME/.cargo/bin/rustup run nightly-2026-03-21 cargo bench --offline --locked --config $HOME/git/jolt-local.toml --quiet -p batch --bench experiment_llama8B_8bit"
 	User time (seconds): 6242.45
 	System time (seconds): 78.06
 	Percent of CPU this job got: 3060%

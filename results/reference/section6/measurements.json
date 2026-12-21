@@ -1,0 +1,133 @@
+{
+  "source_sha256": {
+    "jolt/timings.csv": "cefa165296bde01fbfdd26393baf19905df61b0ab7f2ecf1383f838b703d0fde",
+    "qafold/timings.csv": "2b9cb701525b61748d3594e5441f9e08cd98f177c2021e4f26cfc84c1f947185",
+    "comparison.csv": "db311454bb35852b4c46d97b8b1a26961ff58879ddcb781af2c400f2cbec59cd"
+  },
+  "cases": [
+    {
+      "case": "8b8",
+      "input_match": true,
+      "jolt": {
+        "shape_verified": true,
+        "decoded_proof_verified": true,
+        "commit_s": 64.111908,
+        "opening_s": 46.603791,
+        "opening_bytes": 216175,
+        "opening_verifier_s": 0.489457,
+        "shared_setup_s": 65.776123,
+        "peak_rss_kib": 17274000
+      },
+      "qafold": {
+        "registration_verified": true,
+        "opening_verified": true,
+        "commit_s": 8.599386006,
+        "certificate_s": 0.074213063,
+        "registration_native_s": 1.317744376,
+        "registration_wrap_s": 5.667188883,
+        "opening_native_s": 15.975508244,
+        "opening_wrap_s": 17.211370584,
+        "registration_bytes": 891040,
+        "opening_bytes": 951776,
+        "registration_verifier_s": 11.727342645,
+        "opening_verifier_s": 30.340416674,
+        "prover_setup_s": 155.295200646,
+        "verifier_setup_s": 126.34548917,
+        "peak_rss_kib": 39102312
+      }
+    },
+    {
+      "case": "8b16",
+      "input_match": true,
+      "jolt": {
+        "shape_verified": true,
+        "decoded_proof_verified": true,
+        "commit_s": 155.504031,
+        "opening_s": 60.157767,
+        "opening_bytes": 213695,
+        "opening_verifier_s": 0.473685,
+        "shared_setup_s": 57.009895,
+        "peak_rss_kib": 32952820
+      },
+      "qafold": {
+        "registration_verified": true,
+        "opening_verified": true,
+        "commit_s": 16.210259689,
+        "certificate_s": 0.045544133,
+        "registration_native_s": 1.078282061,
+        "registration_wrap_s": 5.547881191,
+        "opening_native_s": 27.219464794,
+        "opening_wrap_s": 16.730845208,
+        "registration_bytes": 891040,
+        "opening_bytes": 951776,
+        "registration_verifier_s": 9.449892299,
+        "opening_verifier_s": 30.034064839,
+        "prover_setup_s": 212.031627781,
+        "verifier_setup_s": 164.950120587,
+        "peak_rss_kib": 38016068
+      }
+    },
+    {
+      "case": "70b8",
+      "input_match": true,
+      "jolt": {
+        "shape_verified": true,
+        "decoded_proof_verified": true,
+        "commit_s": 558.278913,
+        "opening_s": 208.902041,
+        "opening_bytes": 226455,
+        "opening_verifier_s": 0.524185,
+        "shared_setup_s": 255.619782,
+        "peak_rss_kib": 139803276
+      },
+      "qafold": {
+        "registration_verified": true,
+        "opening_verified": true,
+        "commit_s": 69.181556393,
+        "certificate_s": 0.114941879,
+        "registration_native_s": 1.99291602,
+        "registration_wrap_s": 12.044299135,
+        "opening_native_s": 126.726758272,
+        "opening_wrap_s": 23.677229797,
+        "registration_bytes": 950288,
+        "opening_bytes": 1004640,
+        "registration_verifier_s": 20.20552326,
+        "opening_verifier_s": 40.165120763,
+        "prover_setup_s": 671.995884844,
+        "verifier_setup_s": 498.759455397,
+        "peak_rss_kib": 135300096
+      }
+    },
+    {
+      "case": "70b16",
+      "input_match": true,
+      "jolt": {
+        "shape_verified": true,
+        "decoded_proof_verified": true,
+        "commit_s": 1330.36804,
+        "opening_s": 268.462402,
+        "opening_bytes": 223975,
+        "opening_verifier_s": 0.508686,
+        "shared_setup_s": 228.184355,
+        "peak_rss_kib": 278375776
+      },
+      "qafold": {
+        "registration_verified": true,
+        "opening_verified": true,
+        "commit_s": 144.977003407,
+        "certificate_s": 0.067467385,
+        "registration_native_s": 1.192489755,
+        "registration_wrap_s": 6.401614133,
+        "opening_native_s": 195.267940226,
+        "opening_wrap_s": 23.970898296,
+        "registration_bytes": 891040,
+        "opening_bytes": 1004672,
+        "registration_verifier_s": 10.840321321,
+        "opening_verifier_s": 38.2402144,
+        "prover_setup_s": 1153.633444577,
+        "verifier_setup_s": 847.055577808,
+        "peak_rss_kib": 274814240
+      }
+    }
+  ]
+}

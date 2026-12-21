@@ -1,4 +1,18 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+/.clang-format text eol=lf
+/.editorconfig text eol=lf
+/.gitattributes text eol=lf
+/.gitignore text eol=lf
+/Cargo.lock text eol=lf
+/requirements.txt text eol=lf
+/results/summary.csv text eol=lf
+
 # Cargo vendor checksums cover exact bytes, including line endings.
+/vendor/** -text
 /dependencies/** -text
 /dependencies-jolt/** -text
 /third_party/** -text
@@ -7,3 +21,6 @@
 /qafold/section6/** -text
 /results/reference/** -text
 /benchmarks/** -text
+/benchmarks/**/*.sh text eol=lf
+/benchmarks/flashprove/upstream/** -text
+/benchmarks/hyrax/native-poly-commit/** -text

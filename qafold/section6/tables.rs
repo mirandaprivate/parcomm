@@ -29,10 +29,10 @@ impl Schema {
         2 * self.m + self.ell
     }
     // S.active, multiplicities, D.tag, D.offset, D.prefix, D'.offset;
-    // exact rows and cols. Next X, V, and xi with gathered X, compacted Z and products.
+    // exact dimensions and covered-minus-one limbs. Next X, V, and xi with gathered X, compacted Z and products.
     pub fn widths(self) -> [usize; 4] {
         [
-            5 + 4 * self.m + self.ell,
+            self.dims() + 2 + 2 * self.m.div_ceil(15),
             2 * self.m,
             1,
             1 + self.factors() + self.factors().div_ceil(2),
@@ -55,7 +55,7 @@ impl Schema {
 
     /// Injective base-p digits in the extension basis. A single prime
     /// residue would identify lengths that differ by p (e.g. 1 and 65522).
-    fn dimension(length: usize) -> F {
+    pub(super) fn dimension(length: usize) -> F {
         let mut digits = [0u8; 16];
         let mut rest = length as u64;
         let p = B::MODULUS as u64;
@@ -67,16 +67,34 @@ impl Schema {
         F::from_canonical_bytes(&digits).expect("base-p digits fit in one extension element")
     }
 
-    /// The last two columns are the ordered, unpadded row and column
-    /// counts. Their MLEs participate in the same column reduction as D.
-    /// Registration checks D against S before this root is accepted.
+    pub(super) fn dims(self) -> usize {
+        3 + 4 * self.m + self.ell
+    }
+
+    pub(super) fn covered_len(length: usize) -> usize {
+        crate::layout::intervals(length, 4)
+            .into_iter()
+            .map(|(_, size)| size)
+            .sum()
+    }
+
+    /// Commit both the exact dimensions and the coverage target before
+    /// sampling the grid challenges. Each limb fits even in F65521.
     pub fn shape(self, layout: &Layout) -> Table {
         let mut t = self.empty(0);
         t[0][..layout.shapes.len()].fill(F::one());
-        let dims = t.len() - 2;
+        let dims = self.dims();
         for (i, shape) in layout.shapes.iter().enumerate() {
             t[dims][i] = Self::dimension(shape.rows);
             t[dims + 1][i] = Self::dimension(shape.cols);
+            let limbs = self.m.div_ceil(15);
+            for (axis, length) in [shape.rows, shape.cols].into_iter().enumerate() {
+                let covered_m1 = Self::covered_len(length) - 1;
+                for k in 0..limbs {
+                    t[dims + 2 + axis * limbs + k][i] =
+                        F::from_u64(((covered_m1 >> (15 * k)) & 0x7fff) as u64);
+                }
+            }
         }
         let bits = |v: usize, k: usize| F::from_u64(((v >> k) & 1) as u64);
         for (j, b) in layout.buckets.iter().enumerate() {
@@ -105,12 +123,7 @@ impl Schema {
         for (i, claim) in claims.iter().enumerate() {
             for (axis, point) in [&claim.col, &claim.row].into_iter().enumerate() {
                 for (h, value) in point.iter().enumerate() {
-                    let p = value.field()?;
-                    check(
-                        p != F::zero() && p != -F::one(),
-                        "inadmissible Section 6 point",
-                    )?;
-                    x[axis * self.m + h][i] = p;
+                    x[axis * self.m + h][i] = value.field()?;
                 }
             }
             v[0][i] = claim.value.field()?;

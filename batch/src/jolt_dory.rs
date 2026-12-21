@@ -1,8 +1,8 @@
 //! Commitment-bound packed EO-LiteBullet using Jolt's CPU Dory backend.
 //!
-//! ParComm keeps the witness and Packed EO arithmetic in arkworks BN254. The
-//! adapter converts only the final opening point and value to Jolt's field
-//! wrapper; the dense witness remains one signed byte per physical entry.
+//! The dense witness stays in `i8` or `i16` storage. Packed EO uses the arkworks
+//! BN254 scalar field, and the Dory adapter converts the final opening point
+//! and value to Jolt's field representation.
 
 use std::{
     fmt::{Display, Formatter},
@@ -40,7 +40,48 @@ use crate::{
     },
 };
 
+pub use crate::jolt_dory_adapter::DenseI8DoryProof as PackedEoTerminalOpening;
 pub use crate::jolt_dory_adapter::{FieldVectorDoryProof, HiddenFieldVectorDoryProof};
+pub use jolt_dory::DoryCommitment as PackedEoCommitment;
+
+/// Verify only the terminal PCS claim of a clear Packed EO reduction.
+/// The caller MUST authenticate the reduction (e.g. with the wrap SNARK) and
+/// check the terminal TBV fold separately. This is not a complete EO verifier.
+pub fn verify_packed_eo_terminal_opening(
+    parameters: &DoryVerifierParameters,
+    commitment: &DoryCommitment,
+    opening: &PackedEoTerminalOpening,
+    tbv: &TensorBasisVector<Fr>,
+    claimed: Fr,
+    bit_width: usize,
+    challenges_inv: &[Fr],
+    a_reduced: Fr,
+) -> Result<(), PackedI8ParCommVerificationError> {
+    validate_i16_bit_width(bit_width)?;
+    if challenges_inv.len() != tbv.layout().logical_len().ilog2() as usize {
+        return Err(DoryBackendError::PackedEoRejected.into());
+    }
+    normalize_monomial_mle_claim(challenges_inv, a_reduced)?;
+    let binding = packed_i8_parcomm_statement_binding(commitment, tbv, claimed, bit_width);
+    let point = challenges_inv
+        .iter()
+        .copied()
+        .map(JoltFr::from)
+        .collect::<Vec<_>>();
+    let mut transcript = Blake2bTranscript::new(b"parcomm-packed-eo-dory-v1");
+    verify_dense_i8_zk(
+        commitment,
+        opening,
+        tbv.layout().logical_len(),
+        &point,
+        JoltFr::from(a_reduced),
+        &field_bytes(&binding),
+        &parameters.pcs,
+        &parameters.evaluation,
+        &mut transcript,
+    )?;
+    Ok(())
+}
 
 const PROOF_MAGIC: [u8; 8] = *b"JLDORY01";
 const MAX_COMPONENT_BYTES: usize = 768 * 1024;

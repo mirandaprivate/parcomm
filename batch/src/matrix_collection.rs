@@ -1,7 +1,7 @@
-//! Section 6 matrix-claim collection compiled into one dense byte BVA.
+//! Section 6 matrix claims compiled into a dense signed-integer BVA.
 //!
-//! Matrix entries and their zero padding occupy one contiguous `Vec<i8>` in
-//! sorted bucket order. Public matrix MLE claims are deterministically compiled
+//! [`DenseMatrixBva`] stores `i8` or `i16` entries in sorted bucket order
+//! and omits the final zero suffix. Public matrix MLE claims are compiled
 //! into a compact TBV after the dense BVA commitment fixes the collection
 //! batching challenge.
 

@@ -21,7 +21,10 @@ pub struct AuxPcs {
     p: Profile,
 }
 pub struct AuxData {
-    profile: [u8; 32],
+    rows: usize,
+    k: usize,
+    n: usize,
+    g: u64,
     messages: Vec<Vec<F>>,
     code: Vec<Vec<F>>,
     tree: Tree,
@@ -107,6 +110,9 @@ impl AuxPcs {
     pub fn interleave_log(&self) -> usize {
         self.p.log_interleave
     }
+    pub fn k(&self) -> usize {
+        self.p.k
+    }
     pub fn row_log(&self) -> usize {
         self.p.rows.next_power_of_two().ilog2() as usize
     }
@@ -161,7 +167,10 @@ impl AuxPcs {
             .collect();
         let tree = Tree::new(&code)?;
         Ok(AuxData {
-            profile: p.digest(),
+            rows: p.rows,
+            k: p.k,
+            n: p.n,
+            g: p.g,
             messages,
             code,
             tree,
@@ -221,9 +230,9 @@ impl AuxPcs {
     ) -> Result<Vec<u8>> {
         let p = self.p;
         check(
-            data.iter()
-                .zip(p.lanes())
-                .all(|(d, n)| d.profile == p.digest() && d.code.len() == n),
+            data.iter().zip(p.lanes()).all(|(d, lanes)| {
+                d.rows == p.rows && d.k == p.k && d.n == p.n && d.g == p.g && d.code.len() == lanes
+            }),
             "Ligero parameter mismatch",
         )?;
         let mut pr = self.projection(data.map(AuxData::root), row, col, weights, value, context)?;

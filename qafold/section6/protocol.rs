@@ -12,15 +12,18 @@ use rand::RngCore;
 mod logup;
 #[path = "reduction.rs"]
 mod reduction;
+#[path = "shape_validity.rs"]
+pub mod shape_validity;
 #[path = "sumcheck.rs"]
 pub(crate) mod sumcheck;
 #[path = "tables.rs"]
 mod tables;
+pub use shape_validity::RegistrationOpening;
 use tables::Schema;
 
 type Root = [u8; 32];
-const DOMAIN: &[u8] = b"ParComm/padded-projection/section6/v2";
-const MAGIC: &[u8] = b"PCQA-S6\x02";
+const DOMAIN: &[u8] = b"ParComm/padded-projection/section6/v3";
+const MAGIC: &[u8] = b"PCQA-S6\x03";
 
 /// Two independent, private salts. Never derive them from the model.
 #[derive(Clone, Serialize, Deserialize)]
@@ -118,7 +121,6 @@ pub struct Model {
     aux: AuxPcs,
     shape: AuxData,
     capacity: HiddenCapacity,
-    shape_digest: Root,
     salts: Salts,
     aux_setup_seconds: f64,
     context: Root,
@@ -143,7 +145,7 @@ impl Model {
     ) -> Result<(Self, Certificate)> {
         pp.validate_statement(&statement)?;
         let shape = ShapeCertificate::issue(&pp.layout, cap, &statement)?;
-        let model = Self::prepare(pp, cap, statement, &shape, &salts, aux_interleave_log)?;
+        let model = Self::prepare(pp, cap, statement, &salts, aux_interleave_log)?;
         let cert = Certificate {
             shape,
             salts,
@@ -164,7 +166,6 @@ impl Model {
             pp,
             cap,
             statement,
-            &cert.shape,
             &cert.salts,
             Some(cert.aux_interleave_log),
         )?;
@@ -178,7 +179,6 @@ impl Model {
         pp: Parameters,
         cap: HiddenCapacity,
         statement: Commitment,
-        cert: &ShapeCertificate,
         salts: &Salts,
         aux_interleave_log: Option<usize>,
     ) -> Result<Self> {
@@ -194,13 +194,11 @@ impl Model {
         let start = Instant::now();
         let aux = AuxPcs::profile(schema.rows(), schema.widths(), aux_interleave_log)?;
         let aux_setup_seconds = start.elapsed().as_secs_f64();
-        let shape_digest = cert.digest();
         let shape = schema.commit(&aux, &schema.shape(&pp.layout))?;
         let mut t = Transcript::new();
         t.bytes(b"mode", DOMAIN);
         t.bytes(b"large-parameters", &statement.parameter_digest);
         t.bytes(b"aux-parameters", &aux.parameter_digest());
-        t.bytes(b"shape-bit-tables", &shape_digest);
         t.bytes(b"shape-oracle", &shape.root());
         let context = t.state();
         let prior = Prior {
@@ -216,7 +214,6 @@ impl Model {
             context,
             prior,
             capacity: cap,
-            shape_digest,
             salts: salts.clone(),
             aux_setup_seconds,
         })
@@ -399,7 +396,7 @@ impl Model {
     pub fn public_statement(&self, expected: &Expected) -> serde_json::Value {
         let cap = self.capacity;
         serde_json::json!({
-            "version":2,"aux_interleave_log":self.aux.interleave_log(),
+            "version":3,"aux_interleave_log":self.aux.interleave_log(),
             "field":if B::EXTENSION_DEGREE==8 {"f65521-ext8"} else {"koalabear-ext4"},
             "capacity":{"slots":cap.slots,"dimension_log":cap.dimension_log,"logical_log":cap.logical_log,"max_entries":cap.max_entries},
             "config":self.statement.config,
@@ -408,6 +405,65 @@ impl Model {
             "value_root":self.prior.value_root,"shape_root":self.prior.shape_root,
             "points":expected.points,"values":expected.values,
         })
+    }
+
+    /// One-time commit-phase shape-validity proof for persistent `C_shape`.
+    pub fn prove_registration(&self) -> Result<RegistrationOpening> {
+        shape_validity::prove(
+            self.capacity,
+            &self.pp.layout,
+            &self.aux,
+            &self.shape,
+            self.prior.shape_root,
+        )
+    }
+
+    /// Native verification of the commit-phase shape-validity proof.
+    pub fn verify_registration(&self, proof: &RegistrationOpening) -> Result<()> {
+        shape_validity::verify(
+            self.capacity,
+            &self.aux,
+            self.prior.shape_root,
+            self.shape.root(),
+            proof,
+        )
+    }
+
+    /// Public statement for the commit-phase ZK shape-validity wrapper.
+    pub fn registration_statement(&self) -> Result<serde_json::Value> {
+        let cap = self.capacity;
+        let reg_pcs = shape_validity::reg_aux(&self.aux, cap)?;
+        Ok(serde_json::json!({
+            "version": 2,
+            "aux_interleave_log": self.aux.interleave_log(),
+            "reg_interleave_log": reg_pcs.interleave_log(),
+            "field": if B::EXTENSION_DEGREE == 8 { "f65521-ext8" } else { "koalabear-ext4" },
+            "capacity": {
+                "slots": cap.slots,
+                "dimension_log": cap.dimension_log,
+                "logical_log": cap.logical_log,
+                "max_entries": cap.max_entries,
+            },
+            "config": self.statement.config,
+            "parameter_digest": self.statement.parameter_digest,
+            "aux_parameters": self.aux.parameter_digest(),
+            "reg_parameters": reg_pcs.parameter_digest(),
+            "shape_root": self.prior.shape_root,
+        }))
+    }
+
+    /// Public and private records for the commit-phase ZK shape-validity wrapper.
+    pub fn registration_records(
+        &self,
+        proof: &RegistrationOpening,
+    ) -> Result<(serde_json::Value, serde_json::Value)> {
+        let public = self.registration_statement()?;
+        let private = serde_json::json!({
+            "salt": self.salts.0[1],
+            "roots": [self.shape.root(), proof.roots[0], proof.roots[1], proof.roots[2]],
+            "scalars": proof.scalars(),
+        });
+        Ok((public, private))
     }
 
     /// Reuse the registration checked on issue/restore. Raw roots, salts
@@ -419,7 +475,7 @@ impl Model {
         let private = serde_json::json!({
             "salts":[self.salts.0[0],self.salts.0[1],opening.salts.0[0],opening.salts.0[1]],
             "roots":[self.statement.roots[0],self.shape.root(),x,v,g],
-            "shape_digest":self.shape_digest,"combined":opening.combined,
+            "combined":opening.combined,
             "scalars":opening.reduction.scalars(),
         });
         (public, private)

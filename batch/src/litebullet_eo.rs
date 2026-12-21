@@ -1,8 +1,7 @@
+//! Even-odd LiteBullet reduction for a bucketed vector and a tensor basis vector.
+//! The caller supplies the Fiat-Shamir transcript and handles commitments.
+
 use ark_crypto_primitives::sponge::Absorb;
-/// Implement the LiteBulletEO protocol
-///
-/// Use transcript-based Fiat-Shamir for challenges.
-/// No commitments or blinding logic.
 use ark_ff::PrimeField;
 use ark_serialize::{CanonicalDeserialize, CanonicalSerialize};
 use ark_std::UniformRand;

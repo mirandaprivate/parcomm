@@ -1,5 +1,0 @@
-STREAM_COMMIT columns=128 rows=268435456 batch_columns=8 zero_columns=62 source_s=19.128016106 encode_s=41.536353419 hash_update_s=10.465759778 hash_finalize_tree_s=10.109218085
-STREAM_OPEN opening_vector_s=33.265715515
-STREAM_OPEN freivalds_fold_s=37.585576957
-STREAM_COMMIT columns=128 rows=268435456 batch_columns=8 zero_columns=62 source_s=18.373358810 encode_s=29.705779418 hash_update_s=8.692607272 hash_finalize_tree_s=9.678512095
-STREAM_OPEN query_encode_and_authenticate_s=69.990243276

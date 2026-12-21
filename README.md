@@ -1,145 +1,159 @@
 # ParComm
 
-This repository contains the Jolt-backed ParComm implementation and the small-field
-QAFold public-metadata implementation, with reference results for Llama 8B/70B at
-8/16 bits. Start with this document; no server login or private Git credentials
-are needed to build the included source snapshots.
+ParComm commits to model parameter matrices and proves multilinear evaluation
+claims. It supports Jolt/Dory over BN254 and QAFold over two small fields.
 
-## Contents
+[Evaluation guide](ARTIFACT.md) · [Paper to code](IMPLEMENTATION.md) · [Section 6 measurements](results/summary.md) · [CSV](results/summary.csv)
 
-| Path | Purpose |
-|---|---|
-| `Cargo.toml`, `batch/`, `atomic_proof/`, `fs/`, `mat/`, `poly-commit/` | Jolt-backed ParComm workspace |
-| `qafold/f65521/` | Optimized 8-bit public-metadata ParComm |
-| `qafold/koalabear/` | Optimized 16-bit public-metadata ParComm |
-| [`qafold/section6/`](qafold/section6/README.md) | Optional small-field Section 6 opening with a masked outer proof for a preregistered model |
-| `third_party/` | Exact local Jolt snapshot and pinned Git dependency source trees |
-| `.cargo/jolt-patch.toml` | Local source overrides for the required customized dependencies |
-| `scripts/run.py` | Unified build, test, smoke-test and model experiment entry point |
-| `scripts/summarize.py` | Check saved results and export reference CSV tables |
-| `results/reference/` | Eight original result logs, QAFold measurements and provenance |
-| `validation/` | Build and correctness validation evidence; these are not new model timings |
-| `benchmarks/` | Sources and portable runners for the FlashProve, Hyrax and implicit-eq EO result logs; see [benchmark reproduction](benchmarks/README.md) |
+## Quick start
 
-## Scope and timing
-
-| Property | Jolt | QAFold |
-|---|---|---|
-| Field | BN254 | F65521/degree-8 extension (8-bit); KoalaBear/degree-4 extension (16-bit) |
-| Statement visibility | Existing hidden-relation/BlindFold implementation | Public shape, query point and value |
-| CPU only | Yes | Yes |
-| Model-scale reference runs | Existing four archived logs | Four low-memory runs, one invocation each |
-| Prover time | Commit + open from the original final-results table | Commit + opening/serialization, including reconstruction |
-| Setup | Original setup fields retained | Separately reported, excluded from prover and verifier |
-
-The two backends do not have identical hiding guarantees. Do not interpret a
-timing comparison as a comparison of identical security configurations. These
-experiments commit to and open model parameter matrices; they do not prove a
-neural-network inference. BF16 inputs preserve their 16-bit payloads, not a new
-16-bit quantization scheme. QAFold verifies all original roots through one native
-PCS opening. Input conversion and claim generation are separate from prover time.
-
-## Requirements
-
-Linux x86-64 (Ubuntu 22.04 or WSL2), Python >=3.10, NumPy 2.2.6 for checkpoint
-conversion, GNU `time`, and Rustup. No CUDA or GPU is used.
+Run from the repository root on x86-64 Linux or WSL2 with Rustup, a C
+toolchain, a linker and GNU time (`/usr/bin/time`). Install the pinned
+toolchains once. Cargo downloads locked dependencies on the first build.
 
 ```bash
 rustup toolchain install nightly-2026-03-21 --profile minimal
 rustup toolchain install 1.97.1 --profile minimal
-python3 -m venv .venv
-. .venv/bin/activate
-python3 -m pip install -r requirements.txt
+cargo bench --bench parcomm
 ```
 
-Toolchain/Python installation and the first Rust build require Internet access.
-Rust dependencies are downloaded by Cargo with `--locked`; dependency mirrors
-and build products are excluded from Git. If optional local `dependencies/` or
-`dependencies-jolt/` mirrors and their vendor configurations exist, the runner
-uses them with `--offline --locked`. Required customized source snapshots remain
-in `third_party/` and `vendor/`. QAFold's reference
-server runs used Rust 1.95; artifact smoke validation uses 1.97.1. Jolt uses the
-historical nightly. Timing is hardware/compiler dependent.
-
-The reference server had two Xeon Gold 6342 CPUs, 48 physical/96 logical cores,
-AVX-512, and approximately 377 GiB RAM. Small smoke tests need no model weights
-and use two threads. Allow several GiB RAM and ample disk space for Rust builds.
-For all four model-scale runs, use a server with approximately 384 GiB RAM and
-sufficient checkpoint storage. QAFold observed prover RSS peaks were 23.91,
-37.94, 130.16 and 196.45 GiB respectively; input conversion and the OS also need
-memory. These are observations, not enforced memory limits. Run large cases
-sequentially. The reference runs used 48 QAFold prover threads and one verifier
-thread; Jolt uses 64 Rayon threads.
-
-## Quick smoke tests
-
-From this directory (each output must be new):
-
-```bash
-python3 scripts/run.py smoke --backend qafold --case 8B-8bit --output runs/smoke-qafold8
-python3 scripts/run.py smoke --backend qafold --case 8B-16bit --output runs/smoke-qafold16
-python3 scripts/run.py smoke --backend jolt --output runs/smoke-jolt
-```
-
-Each command builds first, runs a small generated instance, checks acceptance,
-and writes `status.txt` containing `success`. QAFold also runs an independent
-verifier. Jolt acceptance is `verified_marker=SECTION6_E2E_VERIFIED` in `run.log`.
-Use `--target-dir /path/with/space` to relocate build products.
-
-## Correctness tests
-
-```bash
-python3 scripts/run.py test --backend qafold --case 8B-8bit --output runs/test-qafold8
-python3 scripts/run.py test --backend qafold --case 8B-16bit --output runs/test-qafold16
-python3 scripts/run.py test --backend jolt --output runs/test-jolt
-```
-
-The QAFold suite includes reconstruction equivalence, encoding reference checks,
-Merkle-root consistency and rejection of altered proofs/statements. The Jolt
-entry runs the focused packed-EO and matrix-collection end-to-end tests.
+With no case argument this runs small examples on Dory and QAFold,
+including ZK registration, opening and independent verification. It needs
+no model weights or Python. Each successful run prints `"verified": true`
+and saves the measurements in a fresh private directory under `runs/`.
 
 ## Model experiments
 
-Obtain compatible safetensors checkpoints separately under their respective
-licenses. Weights and access credentials are not distributed. Use local paths:
-
-| Case | Reference checkpoint directory name | QAFold chunk/packed log |
-|---|---|---|
-| `8B-8bit` | `Llama-3.1-8B-W8A8` | 30 / 4 |
-| `8B-16bit` | `Llama-3.1-8B-BF16` | 30 / 4 |
-| `70B-8bit` | `Llama-3.1-70B-W8A8` | 30 / 6 |
-| `70B-16bit` | `Llama-3.1-70B-BF16-community` | 30 / 6 |
+Put the checkpoint directories under `../model-data` or set `PARCOMM_DATA`
+once. Raw checkpoints use Python 3.10+ and NumPy from
+[requirements.txt](requirements.txt). [Prepared inputs](#benchmark-prepared-model-inputs)
+use Rust alone. For example, run both Section 6 backends on Llama-8B 8-bit with
 
 ```bash
-python3 scripts/run.py model --backend qafold --case 8B-8bit \
-  --input /data/Llama-3.1-8B-W8A8 --output runs/qafold-8b8
-python3 scripts/run.py model --backend jolt --case 8B-8bit \
-  --input /data/Llama-3.1-8B-W8A8 --output runs/jolt-8b8
+cargo bench --bench parcomm -- 8b8
 ```
 
-Repeat with the other three case/path pairs. Each invocation runs exactly once;
-there is no automatic retry or median aggregation. QAFold always uses
-`recompute` low-memory mode here. It streams converted input, records SHA256,
-retains all reconstruction cost inside the prover timer, and writes the proof,
-statement, claims, profile and independent verification result. Recorded commands
-and process resource logs accompany each run. Avoid concurrent benchmarking.
+| Goal | Command |
+|---|---|
+| All four cases on both Section 6 backends | `cargo bench --bench parcomm -- all` |
+| ParComm with Jolt/Dory | `cargo bench --bench dory -- 8b8` |
+| ParComm with QAFold and the ZK wrapper | `cargo bench --bench qafold -- 8b8` |
+| ParComm with QAFold and public metadata | `cargo bench --bench qafold_public -- 8b8` |
 
-## Inspect supplied results without rerunning models
+Replace `8b8` with `8b16`, `70b8`, `70b16` or `all`. Each model runs once
+per selected backend, sequentially. The `dory` target measures ParComm.
+The [standalone Jolt baseline](benchmarks/jolt_baseline/README.md) is a
+separate historical experiment.
+
+See the [evaluation guide](ARTIFACT.md#3-reproduce-the-model-workloads) for
+memory requirements, timing boundaries and output files. Use
+`python3 scripts/summarize.py --check` to check the archived tables.
+
+## Tests and builds
+
+Each workspace can be tested independently. These commands use generated
+inputs and require no model weights.
 
 ```bash
-python3 scripts/summarize.py
+# Root libraries, Dory tests and benchmark compilation
+cargo test --locked --workspace
+cargo bench --locked -p parcomm-dory-bench --no-run
+
+# QAFold libraries with Section 6 enabled
+for field in f65521 koalabear; do
+  cargo +1.97.1 test --locked --manifest-path "qafold/$field/Cargo.toml" \
+    --features section6 --lib
+done
+
+# Binius64 outer proof and opening gadgets
+RUSTFLAGS="-Ctarget-cpu=native" cargo +1.97.1 test --locked --release \
+  --manifest-path benchmarks/qafold_zk/Cargo.toml --workspace --lib -- --test-threads=1
 ```
 
-The summary script validates acceptance and writes `results/summary.csv` and
-`results/summary.md`. Reference data are preserved verbatim, including historical
-machine paths; those paths are provenance, not paths required by this runner.
-The 70B 16-bit QAFold result comes from the preceding optimized run, and the
-other three QAFold results from the subsequent model sweep. No model-scale
-experiment was repeated just to package this artifact.
+Set `CARGO_TARGET_DIR` to put build products on a different disk. The
+customized sources are in `third_party/` and `vendor/`. The outer wrapper
+builds directly from the [prepared Binius64 sources](third_party/binius64/README.md).
 
-See `PROVENANCE.md`, `LICENSES.md` and `validation/STATUS.md` for source origins,
-repository-layout changes, attribution and the exact validation boundary.
-The repository is the distribution unit; no separate archive is required.
-Historical experiment, dependency-mirror and maintenance directories are ignored
-by Git. Required source snapshots preserve their line endings through
-`.gitattributes`.
+## Benchmark prepared model inputs
+
+The runner first looks for the case directory under `PARCOMM_DATA`
+(default `../model-data`). When it is absent, the runner streams the
+corresponding checkpoint through the converter.
+
+| Case directory | Checkpoint directory | BVA file | QAFold field |
+|---|---|---|---|
+| `8b8` | `Llama-3.1-8B-W8A8` | `model.bva.i8` | F65521 |
+| `8b16` | `Llama-3.1-8B-BF16` | `model.bva.i16` | KoalaBear |
+| `70b8` | `Llama-3.1-70B-W8A8` | `model.bva.i8` | F65521 |
+| `70b16` | `Llama-3.1-70B-BF16-community` | `model.bva.i16` | KoalaBear |
+
+For a paired run place the BVA file, `model.manifest.json` (Dory) and
+`description.json` (QAFold) together in the case directory. Both backends
+read the same dense BVA. An incomplete case directory raises an error.
+For 70B BF16 the runner also recognizes the older checkpoint name
+`Llama-3.1-70B` when the listed name is absent.
+
+The [Dory](benchmarks/dory/README.md), [QAFold](benchmarks/qafold/README.md)
+and [outer proof](benchmarks/qafold_zk/README.md) guides document the
+individual stages and advanced options.
+
+## Optional checkpoint conversion
+
+Skip this section if your data is already prepared. Obtain the weights
+separately under the model license. The bundled converter uses Python 3.10+
+and NumPy 2.2.6. It can run on a different machine from the prover.
+
+```bash
+(
+set -e
+umask 077
+data="${PARCOMM_DATA:-../model-data}/8b8"
+mkdir -p "$(dirname "$data")"
+mkdir "$data"
+
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+input=(--input /data/Llama-3.1-8B-W8A8 --model-family llama-w8a8 --storage-dtype i8)
+.venv/bin/python preprocessing/modelconvert.py convert "${input[@]}" \
+  --output-dir "$data" --name model
+.venv/bin/python preprocessing/modelconvert.py describe-json "${input[@]}" \
+  > "$data/description.json"
+)
+```
+
+For BF16, use `--model-family llama-bf16 --storage-dtype i16`. The
+converter preserves the original BF16 bits. Copy the BVA, manifest and
+description to the benchmark machine. The conversion environment stays on the preparation machine.
+
+For automated resource logging, [scripts/run.py](scripts/run.py) uses GNU `time`
+and streams the checkpoint through the converter. To regenerate the reference
+tables, [scripts/summarize.py](scripts/summarize.py) uses the Python standard library.
+
+## Interpreting the reference results
+
+The [Section 6 tables](results/summary.md) report the cost of a first
+commitment and opening, followed by the cost of an opening after registration.
+Both backends use 64 prover threads. Setup, input preparation and claim
+generation are separate. Dory verifies its decoded proof in process.
+QAFold uses independent verifier processes for registration and opening.
+See the [metric definitions](results/reference/README.md) before comparing
+proof sizes or verifier times.
+
+The [historical series](results/reference/legacy-summary.md) uses a
+different QAFold layout with public metadata and no outer proof. Neither
+series measures model inference.
+
+## Repository guide
+
+| Path | Contents |
+|---|---|
+| `batch/`, `atomic_proof/`, `fs/`, `mat/`, `poly-commit/` | Jolt-backed protocol libraries |
+| [Cargo runner](benchmarks/runner/src/lib.rs) | Case selection, verification and per-run measurements |
+| [Dory benchmarks](benchmarks/dory/README.md) | Presets, capacity bounds, components and examples |
+| [QAFold benchmarks](benchmarks/qafold/README.md) | F65521, KoalaBear and Section 6 native stages |
+| [Outer ZK wrapper](benchmarks/qafold_zk/README.md) | Registration, proving and joint verification |
+| [FlashProve](benchmarks/flashprove/README.md), [Rust Hyrax](benchmarks/hyrax/README.md), [zkGPT Hyrax](benchmarks/zkgpt_hyrax/README.md) | Standalone PCS baselines |
+| [`results/reference/`](results/reference/README.md) | Archived measurements distributed with the repository |
+| `results/local/` | Local experiment inputs, logs and archives, ignored by Git |
+| [Provenance](PROVENANCE.md), [licenses](LICENSES.md), [evaluation guide](ARTIFACT.md) | Source origins, attribution and verification steps |
+| [Implementation map](IMPLEMENTATION.md) | Protocol stages, verification interfaces and tests |

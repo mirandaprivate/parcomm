@@ -1,0 +1,75 @@
+[package]
+name = "parcomm-dory-bench"
+version.workspace = true
+edition.workspace = true
+publish = false
+autobenches = false
+
+[[example]]
+name = "dory_experiment"
+path = "examples/experiment.rs"
+
+[dev-dependencies]
+batch = { workspace = true, features = ["bench-bitwidth"] }
+poly-commit.workspace = true
+anyhow = "1.0"
+ark-bn254 = { version = "0.5", features = ["std", "curve"] }
+ark-bls12-381 = { version = "0.5", features = ["std", "curve"] }
+ark-ec = { version = "0.5", features = ["std"] }
+ark-ff = { version = "0.5", features = ["std"] }
+ark-serialize = { version = "0.5", features = ["std"] }
+ark-std = { version = "0.5", features = ["std"] }
+bincode = "1.3"
+bytemuck = "1.23"
+rayon = "1.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10.8"
+
+[[bench]]
+name = "dory_e2e"
+path = "benches/experiment.rs"
+harness = false
+
+[[bench]]
+name = "dory_llama"
+path = "benches/experiment_llama.rs"
+harness = false
+
+[[bench]]
+name = "experiment_llama70B_16bit"
+path = "benches/experiment_llama70B_16bit.rs"
+harness = false
+
+[[bench]]
+name = "experiment_llama70B_8bit"
+path = "benches/experiment_llama70B_8bit.rs"
+harness = false
+
+[[bench]]
+name = "experiment_llama8B_16bit"
+path = "benches/experiment_llama8B_16bit.rs"
+harness = false
+
+[[bench]]
+name = "experiment_llama8B_8bit"
+path = "benches/experiment_llama8B_8bit.rs"
+harness = false
+
+[[bench]]
+name = "packed_eo_ab"
+path = "benches/packed_eo_ab.rs"
+harness = false
+
+[[bench]]
+name = "field_mul"
+harness = false
+
+[[bench]]
+name = "short_field_mul"
+path = "benches/short_field_mul.rs"
+harness = false
+
+[[bench]]
+name = "packed_eo_bitwidth"
+harness = false

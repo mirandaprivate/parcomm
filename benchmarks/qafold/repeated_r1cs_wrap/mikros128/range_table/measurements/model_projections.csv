@@ -1,5 +1,0 @@
-case,source,slots,logical_log,v11_products,v14_products,products_saved,dots,hashes,v11_imul,v14_imul,imul_change_pct,v11_imul_log,v14_imul_log
-8b8,projected_from_v10_and_dispatch_counts,512,34,395268,329800,65468,24952,211788,7159861,6570649,-8.229,23,23
-8b16,projected_from_v10_and_dispatch_counts,512,34,406136,340668,65468,25336,220631,8123938,7403790,-8.865,23,23
-70b8,projected_from_v10_and_dispatch_counts,1024,37,851247,687487,163760,25696,242783,11377762,9903922,-12.954,24,24
-70b16,projected_from_v10_and_dispatch_counts,1024,37,927301,763541,163760,26120,257014,13976510,12175150,-12.888,24,24

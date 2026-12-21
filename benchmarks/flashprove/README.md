@@ -1,81 +1,99 @@
-# FlashProve native PCS, parallel CPU streaming port
+# FlashProve CPU PCS benchmarks
 
-Upstream revision: `9e2bdd8ff5bf9c62f18263d7dac189b0400b260c`.
-This experiment is separate from Jolt and ParComm/QAFold.
+The CPU benchmarks use FlashProve revision
+`9e2bdd8ff5bf9c62f18263d7dac189b0400b260c`. Each opens one public
+multilinear evaluation. They measure the commitment scheme separately
+from ParComm, model inference and CUDA execution.
 
-The CPU keeper implements the upstream `IndexHolder` contract. It evaluates
-aligned RS codeword intervals, incrementally hashes columns in row slabs, keeps
-only upper Merkle nodes, and recomputes queried subtrees. It checks reconstructed
-nodes before emitting opening bytes. All field, hash, transcript, proximity-test,
-and verifier routines come from upstream. The full codeword is never stored.
-OpenMP parallelizes row encoding, column hashing, tree levels, record generation,
-and table folding. The small-oracle `EngineCpu` remains upstream sequential code.
+| Path | Inputs and dependencies |
+|---|---|
+| [Standalone streaming PCS](#build-and-test) | Flattened signed integers and the bundled [upstream blocks](upstream/blocks) |
+| [Dense CPU reference](NATIVE_DENSE.md) | Synthetic checks and allocation estimates using the same bundled blocks |
+| [Production layout on CPU](PRODUCTION_CPU.md) | Signed-byte digit planes and the full external FlashProve checkout |
 
-The standalone benchmark uses one public MLE evaluation of one table. It runs
-LIN at its **one-time** proximity-test radius in each opening: no prior table
-verification is assumed, and no test-only trusted-table or hand-written error
-bound is enabled. This measures commitment plus a complete self-contained native
-PCS opening, not ParComm, full model inference, or production CUDA throughput.
-The planner checks a 128-bit per-round target with no proof of work. This is not
-a claim of 128-bit security for the whole compiled implementation.
+## Build and test
 
-One native request-mask oracle is retained to match the upstream LIN planner;
-its coefficient in the public evaluation claim is zero, so the external value
-is bound directly and is not replaced by a prover-chosen masked value.
+Run from the ParComm root as an ordinary user on Linux or WSL with Bash,
+g++ 13 or later and OpenMP. The synthetic tests need no model or GPU.
+The commands below use only source files distributed with ParComm.
 
-## Inputs and timing
-
-The existing QAFold converter supplies identical compact integer input bytes.
-The runner requires the recorded SHA256 and element count of each previous
-workload. BF16 is preserved as signed 16-bit payloads, as in those experiments;
-this is not floating-point arithmetic. Signed i8/i16 entries are embedded directly
-in Goldilocks. The flattened input fills table rows contiguously, with explicit
-zero padding. This standalone layout is not the Llama-4 production GPU layout.
-
-- One run per model/bit-width, 48 prover threads; sequential verifier.
-- Conversion/input and parameter setup are reported separately.
-- Prover = commit (including record) + opening (including evaluation and proof
-  serialization). Proof file disk writes are outside prover time.
-- Independent verifier reconstructs parameters outside its timer, then decodes
-  the public statement/proof and verifies. Its reported time includes file I/O.
-- Proof byte count includes four 8-byte framing lengths; public statement/key
-  bytes are saved separately.
-- Every run saves proof, statement, logs, input hash, commands and peak RSS.
-
-## Build and validation
-
-Use Linux, ordinary user, g++ 13+ and OpenMP. Set `ROOT` to this directory and
-use an output directory outside `upstream/blocks`. Example compiler commands:
-
-```
-g++ -std=c++17 -O3 -fopenmp -DBLK_FIELD=2 -DBLK_HASH=1 -I upstream/blocks -I cpu cpu/equivalence_test.cpp -o BUILD/equivalence
-g++ -std=c++17 -O3 -fopenmp -DSERVING_BUILD -DBLK_FIELD=2 -DBLK_HASH=1 -I upstream/blocks -I cpu cpu/native_test.cpp -o BUILD/native_test
-g++ -std=c++17 -O3 -fopenmp -DSERVING_BUILD -DBLK_FIELD=2 -DBLK_HASH=1 -I upstream/blocks -I cpu cpu/model_bench.cpp -o BUILD/model_bench
+```bash
+bench=benchmarks/flashprove
+build=$(mktemp -d)
+flags=(-std=c++17 -O3 -fopenmp -DBLK_FIELD=2 -DBLK_HASH=1
+       -I "$bench/upstream/blocks" -I "$bench/cpu")
+g++ "${flags[@]}" "$bench/cpu/equivalence_test.cpp" -o "$build/equivalence"
+for name in native_test model_bench; do
+    g++ "${flags[@]}" -DSERVING_BUILD "$bench/cpu/$name.cpp" -o "$build/$name"
+done
+"$build/equivalence"
+"$build/native_test"
 ```
 
-`equivalence_test` is synthetic only and compares 81 configurations against the
-upstream CPU reference: exact encoding, root, record, folded values, Merkle opening
-bytes and whole LIN proof bytes, plus verification and tampering rejection.
-`native_test` uses actual upstream plans without test-only bypasses, accepts an
-honest opening, and rejects a wrong public value and a modified proof.
+The equivalence test compares 81 synthetic configurations with the upstream
+CPU reference. It checks encoding, root, record, folded values, Merkle
+opening bytes, LIN proof bytes and verification. The native test uses
+the upstream planner, accepts a valid opening and rejects both a changed
+public value and a modified proof.
 
-`model_bench INPUT WIDTH THREADS OUTPUT_PREFIX MATRIX_LOG [plan]` runs a model.
-`model_bench verify OUTPUT_PREFIX` replays verification in a fresh process, without
-access to weights. The public statement must be the one retained from the trusted
-benchmark run; receiving an arbitrary statement alongside a proof does not establish
-which model was committed.
+## Run a model
 
-Use `run_models.py --help` for the sequential four-case runner. Its output directory
-must be new. It deletes only its own temporary compact input after independent
-verification succeeds. It never deletes checkpoints or earlier experiment results.
+The Python runner needs GNU `/usr/bin/time`, Python 3.10 or later and
+NumPy from [requirements.txt](../../requirements.txt). Supply the
+safetensors checkpoint directory for the chosen case.
 
-## Completed measurements
+| Case | Directory under the checkpoint root |
+|---|---|
+| `8B-8bit` | `Llama-3.1-8B-W8A8` |
+| `8B-16bit` | `Llama-3.1-8B-BF16` |
+| `70B-8bit` | `Llama-3.1-70B-W8A8` |
+| `70B-16bit` | `Llama-3.1-70B-BF16-community` |
 
-All four model cases completed once on the server and passed independent verification.
-Server GCC 13.4 build, differential tests, native negative checks and synthetic replay passed.
-The official stored example returned YES (exit 0) in the historical experiment.
-See `../../result_flashprove_4scenarios.log` for the four measured cases and
-`../README.md` for portable build and reproduction commands. This compact source
-directory contains the shared blocks required by the CPU PCS, not the full GPU
-inference implementation or official inference-verifier executable.
+```bash
+python3 "$bench/run_models.py" --case 8B-8bit --threads 48 \
+  --models /path/to/checkpoints --converter preprocessing/modelconvert.py \
+  --binary "$build/model_bench" --output "$build/results" \
+  --scratch /path/to/large/scratch
+"$build/model_bench" verify "$build/results/8B-8bit/result"
+```
+
+Omit `--case` to run all four sequentially. The runner requires a fresh
+output directory. It checks the compact input's element count and SHA-256
+against the reference workload before starting the benchmark. Allow space
+for one compact input plus 2 GiB, up to 141,199,687,680 input bytes for
+70B at 16 bits. Each input is removed after independent verification.
+Inspect `result.json` and `independent-verify.json` in each case directory.
+
+The direct interface is
+`model_bench INPUT WIDTH THREADS OUTPUT_PREFIX MATRIX_LOG [plan]`.
+Width is 1 or 2 bytes, with 1–64 threads and a matrix log of 8–24
+(default 20 in the runner). Use a fresh prefix and retain the trusted
+statement with the proof. `model_bench verify OUTPUT_PREFIX` verifies
+using these files without loading model weights.
+
+## Input representation and metrics
+
+The converter preserves BF16 payloads as signed 16-bit patterns and uses
+signed 8-bit inputs for W8A8. The standalone benchmark embeds these
+integers directly in Goldilocks and zero-pads the flattened table.
+The production-layout benchmark uses a separate numeric quantization
+and signed-byte decomposition.
+
+The streaming implementation encodes intervals, hashes column segments,
+caches the upper Merkle levels and reconstructs queried subtrees on demand.
+It uses upstream field, hash, transcript, proximity and verifier routines.
+LIN includes the one-time proximity test in each opening. The request-mask
+oracle has coefficient zero in the public evaluation claim. The planner
+targets 128 bits per round with no proof of work.
+
+| Metric | Included work |
+|---|---|
+| Prover | Commitment including record, plus opening including evaluation and serialization |
+| Independent verifier | One thread, statement and proof I/O, decoding and verification |
+| Proof size | Four parts with four 8-byte framing lengths. The statement is separate |
+| Peak RSS | Prover process, recorded in `resources.log` |
+
+Setup, conversion, input preparation and proof file writes are separate
+from prover time. The verifier reconstructs parameters before its timer
+starts. Historical server logs remain in local archives.
 

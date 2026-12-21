@@ -1,8 +1,0 @@
-[
-  "/dev/shm/mscong1-qafold-brakefold-refresh-four-20261128-build/target-koalabear/release/parcomm-qafold-koalabear-8b",
-  "verify",
-  "--output",
-  "/home/mscong1/qafold-brakefold-refresh-four-20261128/bundles/koalabear-smoke",
-  "--threads",
-  "1"
-]
