@@ -17,7 +17,6 @@ one run and checks the proofs. See the [four cases](../ARTIFACT.md#3-reproduce-t
 | FlashProve CPU | [Standalone PCS](flashprove/README.md) | A public evaluation on one flattened table |
 | Rust Hyrax | [Size-grouped batching](hyrax/README.md) | A commitment to a hidden evaluation for each group |
 | zkGPT Hyrax | [CPU adapter](zkgpt_hyrax/README.md) | A public evaluation per group, using the adapter's batching and transcript |
-| Earlier Jolt/Dory multipoint runs | [Historical report](jolt_baseline/README.md) | Consistency of externally supplied logs and timing records |
 
 These experiments measure commitments, openings or individual reductions.
 They exclude neural inference. Evaluation privacy, tensor grouping and the

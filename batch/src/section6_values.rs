@@ -175,37 +175,11 @@ pub fn commit_section6_claim_values_on_grid(
     })
 }
 
-impl CommittedSection6ClaimValues {
-    pub(crate) fn values(&self) -> &[ArkFr] {
-        &self.padded_values
-    }
-
-    pub(crate) fn committed(&self) -> &CommittedDoryFieldVector {
-        &self.committed
-    }
-}
-
 impl PendingSection6ClaimValueOpening<'_> {
     pub fn reduction_proof(&self) -> Section6ClaimValueReductionProof {
         Section6ClaimValueReductionProof {
             normalized_evaluation_commitment: self.normalized_witness.commitment,
         }
-    }
-
-    pub(crate) fn standard_point_ark(&self) -> Vec<ArkFr> {
-        self.standard_point
-            .iter()
-            .copied()
-            .map(ArkFr::from)
-            .collect()
-    }
-
-    pub(crate) fn normalized_witness(&self) -> &HiddenScalarWitness {
-        &self.normalized_witness
-    }
-
-    pub(crate) fn committed_values(&self) -> &CommittedSection6ClaimValues {
-        self.committed
     }
 }
 
@@ -369,22 +343,6 @@ pub fn prepare_section6_claim_value_reduction_verification(
         normalized_evaluation_commitment: proof.normalized_evaluation_commitment,
         aggregated_claim_commitment,
     })
-}
-
-/// Return the standard MLE point represented by the reduction statement.
-pub(crate) fn section6_claim_value_standard_point(
-    statement: &Section6ClaimValueStatement,
-    outer_binding: &[u8],
-) -> Result<Vec<ArkFr>, Section6ClaimValueError> {
-    let point = claim_value_opening_point(statement, outer_binding)?;
-    let normalized = normalize_monomial_mle_claim(&point.monomial_point_low, ArkFr::one())?;
-    Ok(normalized.point_msb)
-}
-
-pub(crate) fn section6_claim_value_logical_len(
-    count: usize,
-) -> Result<usize, Section6ClaimValueError> {
-    claim_value_logical_len(count)
 }
 
 /// Verify the deferred native Dory opening in the final PCS-opening phase.

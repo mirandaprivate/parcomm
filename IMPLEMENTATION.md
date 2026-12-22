@@ -15,6 +15,11 @@ matrix entries. They have different proof formats and verification interfaces.
 | Open auxiliary commitments | [Claim collection](batch/src/section6_claim_collection.rs) and [final opening](batch/src/section6_final_opening.rs) | [Direct RS-Ligero](qafold/section6/aux_pcs.rs) and [geometry](qafold/section6/ligero_profile.rs) |
 | Verify the statement | [Validity protocol](batch/src/validity_protocol.rs) | [Registered verifier](benchmarks/qafold_zk/src/section6_api.rs) |
 
+Both backends open projections of the full committed dyadic tiles.
+The encoder fills boundary padding with zeros. If an application requires
+a canonical zero extension, it must check it when accepting the value
+commitment. The opening relation alone does not certify those zeros.
+
 ## Jolt/Dory
 
 Follow `commit_validity_collection_with_capacity`, `prove_validity_opening`
@@ -42,6 +47,12 @@ instances and proof component sizes.
    prior. `RegisteredVerifier::verify` checks each opening against an expected
    statement. The [trust assumptions](qafold/section6/README.md#what-a-verifier-needs-to-trust)
    explain what an application must authenticate and what padding is covered.
+
+The [v6 verifier](benchmarks/qafold_zk/README.md#public-inputs-in-the-online-verifier)
+checks the preprocessed Shift and Spartan matrix evaluations without
+scanning the matrices. At fixed security the index checks are polylogarithmic
+in index size. Evaluating the Spartan public input still takes linear work
+in the live transcript prefix plus logarithmic work in the padded width.
 
 The benchmarks generate their own application records for testing. Treat
 execution time, memory use and local logs as private. The published capacity
@@ -83,3 +94,21 @@ python3 scripts/summarize.py --check
 Use a separate virtual environment for formatting tools. The
 [functional tests](README.md#tests-and-builds) build and run the protocol
 code independently of the style checks.
+
+### Preparing an anonymous review copy
+
+Review the tracked changes, including new measurement files, before
+committing the release. From a clean checkout, export the committed tree
+without Git history, local benchmark runs or build products. Passing the
+tree object also omits the commit ID from the tar header.
+
+```bash
+set -eo pipefail
+test -z "$(git status --porcelain)"
+review=$(mktemp -d)
+git archive --format=tar 'HEAD^{tree}' | tar -xf - -C "$review"
+(cd "$review" && python3 scripts/summarize.py --check)
+```
+
+Inspect the exported files for identifying information and retain all
+third-party licenses. A normal clone includes earlier commits.

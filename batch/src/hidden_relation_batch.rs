@@ -8,13 +8,11 @@
 use std::collections::{HashMap, HashSet};
 
 use ark_ff::{One, Zero};
-use ark_serialize::CanonicalSerialize;
 use ark_std::rand::RngCore;
 use jolt_field::Fr;
 use jolt_transcript::domain::{Label, LabelWithCount, U64Word};
 use jolt_transcript::{Blake2bTranscript, Transcript};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     hidden_relation::{
@@ -633,22 +631,6 @@ fn remap_expression(
             )?),
         ),
     })
-}
-
-fn public_table_digest(values: &[ark_bn254::Fr]) -> Result<[u8; 32], HiddenRelationError> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"parcomm-hidden-relation-public-table-v1");
-    hasher.update((values.len() as u64).to_le_bytes());
-    let mut encoded = Vec::new();
-    for value in values {
-        encoded.clear();
-        value
-            .serialize_compressed(&mut encoded)
-            .map_err(|error| HiddenRelationError::Encoding(error.to_string()))?;
-        hasher.update((encoded.len() as u64).to_le_bytes());
-        hasher.update(&encoded);
-    }
-    Ok(hasher.finalize().into())
 }
 
 fn validate_expression(

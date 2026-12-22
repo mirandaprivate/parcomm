@@ -2,7 +2,6 @@
 name = "mat"
 version.workspace = true
 authors.workspace = true
-repository.workspace = true
 categories.workspace = true
 include.workspace = true
 license.workspace = true

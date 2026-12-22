@@ -1,8 +1,10 @@
-# Section 6 measurements
+# Section 6 measurements with the QAFold v6 wrapper
 
 Each row covers one commitment and one multipoint opening for Llama 3.1.
 Each backend ran once per case on a shared CPU server with 64 prover threads.
-The two backends used matching input streams. All eight runs passed verification.
+ParComm(Jolt) uses the Dory measurements from 2026-12-19.
+ParComm(QAFold) uses the v6 runs from 2026-12-22.
+All eight runs passed verification. The runs took place under different loads.
 
 ## First use
 
@@ -11,14 +13,14 @@ and claim generation. Totals use unrounded phase times.
 
 | Case | Backend | Commit (s) | Open (s) | Prover (s) | Proof (KiB) | Verify (s) | Peak RSS (GiB) | Setup (s) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| 8B 8-bit | ParComm(Jolt) | 64.112 | 46.604 | 110.716 | 211.108 | 0.489 | 16.474 | 65.776 |
-| 8B 8-bit | ParComm(QAFold) | 15.659 | 33.187 | 48.845 | 1,799.625 | 42.068 | 37.291 | 281.641 |
-| 8B 16-bit | ParComm(Jolt) | 155.504 | 60.158 | 215.662 | 208.687 | 0.474 | 31.426 | 57.010 |
-| 8B 16-bit | ParComm(QAFold) | 22.882 | 43.950 | 66.832 | 1,799.625 | 39.484 | 36.255 | 376.982 |
-| 70B 8-bit | ParComm(Jolt) | 558.279 | 208.902 | 767.181 | 221.147 | 0.524 | 133.327 | 255.620 |
-| 70B 8-bit | ParComm(QAFold) | 83.334 | 150.404 | 233.738 | 1,909.109 | 60.371 | 129.032 | 1,170.755 |
-| 70B 16-bit | ParComm(Jolt) | 1,330.368 | 268.462 | 1,598.830 | 218.726 | 0.509 | 265.480 | 228.184 |
-| 70B 16-bit | ParComm(QAFold) | 152.639 | 219.239 | 371.877 | 1,851.281 | 49.081 | 262.083 | 2,000.689 |
+| 8B 8-bit | ParComm(Jolt) | 49.486 | 44.023 | 93.509 | 211.108 | 0.462112 | 16.448 | 53.061 |
+| 8B 8-bit | ParComm(QAFold) | 17.937 | 35.757 | 53.694 | 8,667.439 | 0.058903 | 40.638 | 299.768 |
+| 8B 16-bit | ParComm(Jolt) | 120.414 | 55.790 | 176.204 | 208.687 | 0.457881 | 31.553 | 54.344 |
+| 8B 16-bit | ParComm(QAFold) | 23.731 | 45.477 | 69.207 | 8,489.814 | 0.051171 | 39.608 | 381.951 |
+| 70B 8-bit | ParComm(Jolt) | 425.637 | 181.230 | 606.867 | 221.147 | 0.484493 | 133.311 | 211.329 |
+| 70B 8-bit | ParComm(QAFold) | 88.151 | 150.355 | 238.506 | 9,376.432 | 0.058788 | 129.034 | 1,128.168 |
+| 70B 16-bit | ParComm(Jolt) | 768.446 | 255.153 | 1,023.599 | 218.726 | 0.542868 | 265.367 | 211.945 |
+| 70B 16-bit | ParComm(QAFold) | 154.912 | 218.738 | 373.650 | 9,151.166 | 0.196543 | 262.090 | 1,902.608 |
 
 ParComm(Jolt) proves shape validity during opening. Its in-process verifier
 starts timing after decoding. ParComm(QAFold) registers the shape during
@@ -32,9 +34,13 @@ opening phase of the same run.
 
 | Case | Registration proof (KiB) | Registration verify (s) | Open (s) | Opening proof (KiB) | Opening verify (s) |
 |---|---:|---:|---:|---:|---:|
-| 8B 8-bit | 870.156 | 11.727 | 33.187 | 929.469 | 30.340 |
-| 8B 16-bit | 870.156 | 9.450 | 43.950 | 929.469 | 30.034 |
-| 70B 8-bit | 928.016 | 20.206 | 150.404 | 981.094 | 40.165 |
-| 70B 16-bit | 870.156 | 10.840 | 219.239 | 981.125 | 38.240 |
+| 8B 8-bit | 3,699.009 | 0.029882 | 35.757 | 4,968.431 | 0.029021 |
+| 8B 16-bit | 3,567.228 | 0.021849 | 45.477 | 4,922.587 | 0.029321 |
+| 70B 8-bit | 3,808.524 | 0.025222 | 150.355 | 5,567.907 | 0.033566 |
+| 70B 16-bit | 3,660.415 | 0.024422 | 218.738 | 5,490.751 | 0.172121 |
 
-[CSV](summary.csv) | [Records and metric definitions](reference/README.md) | [Historical results](reference/legacy-summary.md)
+The v6 wrapper proves the preprocessed shift and Spartan matrix evaluations.
+The CSV reports their combined size in `wiring_proof_KiB`.
+These bytes are already included in the proof totals.
+
+[CSV](summary.csv) | [Records and definitions](reference/README.md) | [Dory breakdown](reference/section6/dory-breakdown.json) | [QAFold breakdown](reference/section6/qafold-breakdown.json)

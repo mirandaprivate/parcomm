@@ -47,7 +47,6 @@ __pycache__/
 
 # Generated experiment and benchmark intermediates
 /outputs/
-/results/
 /experiment-results/
 /benchmark-results/
 /artifacts/
@@ -101,6 +100,14 @@ __pycache__/
 !/results/
 /results/*
 !/results/reference/
+/results/reference/*
+!/results/reference/README.md
+!/results/reference/section6/
+/results/reference/section6/*
+!/results/reference/section6/measurements.json
+!/results/reference/section6/dory-breakdown.json
+!/results/reference/section6/qafold-breakdown.json
+!/results/reference/section6/SHA256SUMS
 !/results/summary.csv
 !/results/summary.md
 
@@ -137,10 +144,3 @@ __pycache__/
 /benchmarks/flashprove/production_sources.sha256.json
 /benchmarks/zkgpt_hyrax/run_when_ready.py
 /benchmarks/validation.json
-
-# Publish only the logs for the two documented reference tables.
-/results/reference/*.log
-!/results/reference/result_llama*bit.log
-!/results/reference/result_llama*bit_qafold.log
-/results/reference/result-logs-*/
-/results/reference/interleaved/

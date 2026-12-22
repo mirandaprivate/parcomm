@@ -42,8 +42,7 @@ cargo bench --bench parcomm -- 8b8
 
 Replace `8b8` with `8b16`, `70b8`, `70b16` or `all`. Each model runs once
 per selected backend, sequentially. The `dory` target measures ParComm.
-The [standalone Jolt baseline](benchmarks/jolt_baseline/README.md) is a
-separate historical experiment.
+Here Jolt supplies the Dory backend for the full hiding protocol.
 
 See the [evaluation guide](ARTIFACT.md#3-reproduce-the-model-workloads) for
 memory requirements, timing boundaries and output files. Use
@@ -52,7 +51,11 @@ memory requirements, timing boundaries and output files. Use
 ## Tests and builds
 
 Each workspace can be tested independently. These commands use generated
-inputs and require no model weights.
+inputs and require no model weights. For a quick check, run
+`cargo test --locked -p batch -p parcomm-bench --lib`. The full workspace
+suite can take around ten minutes, including the multilinear Brakedown
+tests in `poly-commit`. The [optional Rust Hyrax benchmark](benchmarks/README.md#generated-cpu-checks)
+also needs Rust 1.95 (`rustup toolchain install 1.95 --profile minimal`).
 
 ```bash
 # Root libraries, Dory tests and benchmark compilation
@@ -139,9 +142,10 @@ QAFold uses independent verifier processes for registration and opening.
 See the [metric definitions](results/reference/README.md) before comparing
 proof sizes or verifier times.
 
-The [historical series](results/reference/legacy-summary.md) uses a
-different QAFold layout with public metadata and no outer proof. Neither
-series measures model inference.
+The reference rows use the 2026-12-19 hiding Dory run and the 2026-12-22
+QAFold v6 run with preprocessed wiring. The two runs used the same model
+profiles on separate dates. They measure parameter commitments and
+openings and exclude inference.
 
 ## Repository guide
 

@@ -10,7 +10,6 @@
 
 Run the [small examples](../ARTIFACT.md#2-verify-small-examples-without-weights)
 from the repository root. For Section 6, keep the native proof bundle
-private. The [public-metadata implementation](f65521/INTERLEAVED.md)
-also supports the historical chunked layout through `--interleave-log 0`.
-The [measurement guide](../results/reference/README.md) distinguishes the two
-sets of reference results.
+private. The [reference results](../results/reference/README.md) use the
+v6 outer proof for both fields. The [public-metadata driver](f65521/INTERLEAVED.md)
+is a separate diagnostic target.

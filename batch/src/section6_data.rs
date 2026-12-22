@@ -1628,14 +1628,6 @@ fn next_power_of_two(value: usize) -> Result<usize, Section6DataError> {
         .ok_or(Section6DataError::LengthOverflow)
 }
 
-pub(crate) fn bool_to_field<F: PrimeField>(bit: bool) -> F {
-    if bit {
-        F::one()
-    } else {
-        F::zero()
-    }
-}
-
 pub(crate) fn field_from_usize<F: PrimeField>(value: usize) -> F {
     F::from_le_bytes_mod_order(&value.to_le_bytes())
 }

@@ -12,7 +12,7 @@ rust_sources batch/src benchmarks/dory benchmarks/runner benchmarks/hyrax/src |
 rust_sources qafold/section6 benchmarks/qafold/benches benchmarks/qafold_zk |
   xargs -0 rustfmt +1.97.1 --edition 2024 --config skip_children=true --check
 
-python_sources=(scripts/*.py benchmarks/{run.py,jolt_baseline/report.py,qafold/check_terminal_cli.py}
+python_sources=(scripts/*.py benchmarks/{run.py,qafold/check_terminal_cli.py}
   benchmarks/flashprove/*.py benchmarks/hyrax/run_models.py
   benchmarks/zkgpt_hyrax/{run_models,report_results,test_adapter}.py)
 ruff check "${python_sources[@]}"

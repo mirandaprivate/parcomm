@@ -3,7 +3,6 @@ name = "poly-commit"
 version = "0.5.0"
 authors = [ "arkworks contributors" ]
 description = "A library for constructing polynomial commitment schemes"
-repository = "https://github.com/mirandaprivate/poly-commit"
 keywords = [ "cryptography", "commitments", "polynomials", "zkSNARKs" ]
 categories = [ "cryptography" ]
 include = ["Cargo.toml", "src", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]

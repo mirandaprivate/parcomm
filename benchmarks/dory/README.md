@@ -6,7 +6,7 @@ Use `cargo bench --bench dory` for a generated example or
 selects the input files. The targets below expose the individual stages.
 
 Run these targets from the repository root. Cargo selects
-`parcomm-dory-bench` and resolves the local Jolt patches automatically.
+`parcomm-dory-bench` and resolves Jolt directly from [the bundled crates](../../third_party/jolt/crates/).
 
 | Target for `cargo bench --locked --bench` | Arguments after `--` |
 |---|---|

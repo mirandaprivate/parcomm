@@ -1,0 +1,204 @@
+{
+  "date": "2026-12-19",
+  "source_sha256": {
+    "dory/results.tar.gz": "15097eddabe31f00e484ba73617a8ea9a2531ea0e0785d4edb51fdb2c810af1f"
+  },
+  "cases": [
+    {
+      "case": "8b8",
+      "max_matrices": 512,
+      "max_buckets": 8192,
+      "point_width": 18,
+      "capacity_log": 34,
+      "kappa": 64,
+      "commitment_bytes": 1656,
+      "commit_s": {
+        "bva": 48.826504,
+        "shape": 0.659371,
+        "other": 1.1e-05
+      },
+      "opening_s": {
+        "shape_validity": 1.755077,
+        "bva": 13.743608,
+        "packed_eo": 16.839144,
+        "point_conversion": 6.887009,
+        "tbv_evaluation": 1.763247,
+        "terminal": 2.816887,
+        "other": 0.217949
+      },
+      "opening_proof_bytes": {
+        "shape_validity": 41713,
+        "bva": 47386,
+        "packed_eo": 13688,
+        "joint_lookup": 43474,
+        "tbv": 30568,
+        "terminal": 39346
+      },
+      "verifier_ms": {
+        "shape_validity": 48.999,
+        "bva": 182.815,
+        "packed_eo": 15.814,
+        "joint_lookup_and_tbv": 81.269,
+        "terminal": 129.022,
+        "other": 4.193
+      },
+      "cumulative_peak_rss_kib": {
+        "descriptor": 6264,
+        "generation": 7871024,
+        "claims": 7878532,
+        "setup": 8261932,
+        "commit_phase": 8367724,
+        "opening_prove": 17246968,
+        "serialization": 17246968,
+        "opening_verify": 17246968
+      }
+    },
+    {
+      "case": "8b16",
+      "max_matrices": 512,
+      "max_buckets": 8192,
+      "point_width": 18,
+      "capacity_log": 34,
+      "kappa": 32,
+      "commitment_bytes": 1656,
+      "commit_s": {
+        "bva": 119.710165,
+        "shape": 0.703646,
+        "other": 1.2e-05
+      },
+      "opening_s": {
+        "shape_validity": 1.816564,
+        "bva": 15.680113,
+        "packed_eo": 26.211061,
+        "point_conversion": 7.163816,
+        "tbv_evaluation": 1.766828,
+        "terminal": 2.918687,
+        "other": 0.233067
+      },
+      "opening_proof_bytes": {
+        "shape_validity": 41713,
+        "bva": 47386,
+        "packed_eo": 11208,
+        "joint_lookup": 43474,
+        "tbv": 30568,
+        "terminal": 39346
+      },
+      "verifier_ms": {
+        "shape_validity": 49.258,
+        "bva": 182.131,
+        "packed_eo": 13.248,
+        "joint_lookup_and_tbv": 80.73,
+        "terminal": 128.231,
+        "other": 4.283
+      },
+      "cumulative_peak_rss_kib": {
+        "descriptor": 6096,
+        "generation": 15735460,
+        "claims": 15743080,
+        "setup": 16150348,
+        "commit_phase": 17103808,
+        "opening_prove": 33085712,
+        "serialization": 33085712,
+        "opening_verify": 33085712
+      }
+    },
+    {
+      "case": "70b8",
+      "max_matrices": 1024,
+      "max_buckets": 16384,
+      "point_width": 18,
+      "capacity_log": 37,
+      "kappa": 64,
+      "commitment_bytes": 1656,
+      "commit_s": {
+        "bva": 424.698053,
+        "shape": 0.939354,
+        "other": 2e-05
+      },
+      "opening_s": {
+        "shape_validity": 2.15797,
+        "bva": 70.2665,
+        "packed_eo": 94.995607,
+        "point_conversion": 7.853096,
+        "tbv_evaluation": 2.267734,
+        "terminal": 3.46048,
+        "other": 0.228198
+      },
+      "opening_proof_bytes": {
+        "shape_validity": 42177,
+        "bva": 52570,
+        "packed_eo": 13928,
+        "joint_lookup": 44778,
+        "tbv": 30976,
+        "terminal": 42026
+      },
+      "verifier_ms": {
+        "shape_validity": 48.839,
+        "bva": 199.805,
+        "packed_eo": 13.581,
+        "joint_lookup_and_tbv": 80.497,
+        "terminal": 137.522,
+        "other": 4.249
+      },
+      "cumulative_peak_rss_kib": {
+        "descriptor": 6048,
+        "generation": 68951508,
+        "claims": 68959884,
+        "setup": 69499916,
+        "commit_phase": 69775008,
+        "opening_prove": 139787236,
+        "serialization": 139787236,
+        "opening_verify": 139787236
+      }
+    },
+    {
+      "case": "70b16",
+      "max_matrices": 1024,
+      "max_buckets": 16384,
+      "point_width": 18,
+      "capacity_log": 37,
+      "kappa": 32,
+      "commitment_bytes": 1656,
+      "commit_s": {
+        "bva": 767.463477,
+        "shape": 0.982388,
+        "other": 3.3e-05
+      },
+      "opening_s": {
+        "shape_validity": 2.20226,
+        "bva": 76.636865,
+        "packed_eo": 161.792488,
+        "point_conversion": 8.299658,
+        "tbv_evaluation": 2.564326,
+        "terminal": 3.442367,
+        "other": 0.215455
+      },
+      "opening_proof_bytes": {
+        "shape_validity": 42177,
+        "bva": 52570,
+        "packed_eo": 11448,
+        "joint_lookup": 44778,
+        "tbv": 30976,
+        "terminal": 42026
+      },
+      "verifier_ms": {
+        "shape_validity": 60.012,
+        "bva": 213.078,
+        "packed_eo": 16.498,
+        "joint_lookup_and_tbv": 101.167,
+        "terminal": 146.807,
+        "other": 5.306
+      },
+      "cumulative_peak_rss_kib": {
+        "descriptor": 6188,
+        "generation": 137896788,
+        "claims": 137904964,
+        "setup": 138472308,
+        "commit_phase": 143537160,
+        "opening_prove": 278257308,
+        "serialization": 278257308,
+        "opening_verify": 278257308
+      }
+    }
+  ]
+}

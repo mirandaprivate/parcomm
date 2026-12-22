@@ -15,11 +15,13 @@ The check uses only the standard library and leaves the tables unchanged.
 python3 scripts/summarize.py --check
 ```
 
-A successful check validates the published measurement checksum, matching
-inputs, verification flags and results of the arithmetic for all eight
-Section 6 rows. It also checks the [historical tables](results/reference/legacy-summary.md)
-separately. The records are sufficient to recompute the tables. The next
-step generates new proofs and runs the verifiers.
+The check validates the measurement checksums, verification flags and
+arithmetic for four Llama workloads on each of the two backends. The
+[reference inputs and timings](results/reference/README.md) cover the hiding
+Dory run of 2026-12-19 and the QAFold v6 run of 2026-12-22. The model
+profiles match across runs. The v6 runner streamed the converted inputs
+without computing a digest of the complete stream. To generate new proofs
+and exercise the verifiers, follow Step 2.
 
 ## 2. Verify small examples without weights
 
@@ -85,7 +87,7 @@ bound the bucket count separately. The 8B dense BVA has logical length
 
 When streaming raw checkpoints, the [Dory preflight](benchmarks/dory/benches/experiment_llama70B_8bit.rs)
 requires 40, 64, 320 and 320 GiB of available memory in table order.
-The reference runs peaked at 37.3 GiB for 8B and 265.5 GiB for 70B.
+The reference runs peaked at 40.64 GiB for 8B and 265.37 GiB for 70B.
 A prepared 70B BF16 stream occupies about 132 GiB on disk.
 
 ## 4. Interpret the measurements
@@ -108,8 +110,8 @@ and the [advanced Python runner](scripts/run.py) remain available for
 custom inputs or individual checks. The Python runner uses `qafold-zk`
 for the wrapper and `qafold` for the public experiment.
 
-Each reference row is one observation on a shared server. Contention,
-especially during the 70B 16-bit Dory commitment, affects timing. Compare
+Each reference row is one observation on a shared server. Concurrent
+workloads can affect timing. Compare
 the input profiles, phase accounting and verification outcomes before
 interpreting timing differences. See [provenance](PROVENANCE.md) and
 [licenses](LICENSES.md) for the bundled sources and model exclusions.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the Section 6 and historical tables from public measurement records."""
+"""Rebuild the Section 6 tables from the Dory and QAFold v6 measurements."""
 
 import argparse
 import csv
@@ -20,22 +20,127 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def section6_rows():
+def check_dory(detail, expected):
+    label = detail["case"]
+    totals = {
+        "commit_s": expected["commit_s"],
+        "opening_s": expected["opening_s"],
+        "opening_proof_bytes": expected["opening_bytes"],
+        "verifier_ms": 1000 * expected["opening_verifier_s"],
+    }
+    for key, total in totals.items():
+        parts = detail[key].values()
+        require(
+            all(value >= 0 for value in parts)
+            and math.isclose(math.fsum(parts), total, rel_tol=0, abs_tol=1e-9),
+            f"{label}: Dory {key} breakdown mismatch",
+        )
+    peaks = list(detail["cumulative_peak_rss_kib"].values())
+    require(peaks == sorted(peaks) and peaks[0] > 0, f"{label}: invalid cumulative RSS")
+    require(peaks[-1] == expected["peak_rss_kib"], f"{label}: RSS mismatch")
+    require(detail["kappa"] == (32 if label.endswith("16") else 64), f"{label}: unexpected kappa")
+    require(detail["commitment_bytes"] > 0, f"{label}: missing persistent commitment")
+
+
+def check_qafold(detail, pair, metadata):
+    label = pair["case"]
+    expected = pair["qafold"]
+    field = "koalabear-ext4" if label.endswith("16") else "f65521-ext8"
+    require(detail["field"] == pair["qafold_field"] == field, f"{label}: unexpected QAFold field")
+
+    def check_time(key, seconds):
+        require(
+            math.isclose(seconds, expected[key], rel_tol=0, abs_tol=1e-9),
+            f"{label}: QAFold {key} breakdown mismatch",
+        )
+
+    phases = ("registration", "opening")
+    for name in phases:
+        stage = detail[name]
+        require(
+            stage["backend"] == metadata[name + "_backend"], f"{label}: {name} backend mismatch"
+        )
+        digest = pair["qafold_proof_sha256"][name]
+        require(re.fullmatch("[0-9a-f]{64}", digest), f"{label}: invalid {name} proof digest")
+        check_time(name + "_wrap_s", stage["witness_s"] + stage["zk_prover_s"])
+        check_time(name + "_verifier_s", stage["read_decode_s"] + stage["zk_verifier_s"])
+        sizes = stage["proof_bytes"]
+        require(
+            sizes["header"] == 48
+            and sizes["wiring_trailer"] == 16
+            and all(size > 0 for size in sizes.values())
+            and sum(sizes.values()) == expected[name + "_bytes"]
+            and sizes["shift"] + sizes["matrix"] + sizes["wiring_trailer"]
+            == expected[name + "_wiring_bytes"],
+            f"{label}: QAFold {name} proof breakdown mismatch",
+        )
+
+    check_time(
+        "prover_setup_s",
+        detail["native_setup_s"] + sum(detail[name]["prover_setup_s"] for name in phases),
+    )
+    check_time("verifier_setup_s", sum(detail[name]["verifier_setup_s"] for name in phases))
+    peak = max(detail["peak_rss_kib"][cmd] for cmd in ("native", "register", "prove"))
+    require(peak == expected["peak_rss_kib"], f"{label}: QAFold peak RSS mismatch")
+
+
+def section6_records():
     folder = REFERENCE / "section6"
-    data = (folder / "measurements.json").read_bytes()
-    checksum = (folder / "SHA256SUMS").read_text(encoding="ascii").split()
+    names = ("measurements.json", "dory-breakdown.json", "qafold-breakdown.json")
+    files = {name: (folder / name).read_bytes() for name in names}
+    checksums = (folder / "SHA256SUMS").read_text(encoding="ascii").splitlines()
     require(
-        checksum == [hashlib.sha256(data).hexdigest(), "measurements.json"],
+        checksums
+        == [f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in files.items()],
         "Section 6 measurement checksum mismatch",
     )
-    cases = json.loads(data)["cases"]
-    require([pair["case"] for pair in cases] == list(CASES), "Unexpected Section 6 cases")
+    data, dory, qafold = (json.loads(content) for content in files.values())
+    require(
+        data["schema"] == 2
+        and data["registration_backend"] == "parcomm-section6-registration-wiring-v6"
+        and data["opening_backend"] == "parcomm-section6-joint-wiring-v6"
+        and data["prover_threads"] == 64
+        and data["qafold_verifier_threads"] == 1,
+        "Unexpected Section 6 wrapper or thread count",
+    )
+    for record in (data, dory, qafold):
+        require(
+            [case["case"] for case in record["cases"]] == list(CASES), "Unexpected Section 6 cases"
+        )
+    for backend, detail, source in (
+        ("jolt", dory, "dory/results.tar.gz"),
+        ("qafold", qafold, "qafold/summary.json"),
+    ):
+        require(
+            detail["date"] == data[backend + "_date"]
+            and detail["source_sha256"][source] == data["source_sha256"][source],
+            f"{backend}: inconsistent measurement source",
+        )
 
-    for pair in cases:
+    for index, pair in enumerate(data["cases"]):
+        check_dory(dory["cases"][index], pair["jolt"])
+        info = qafold["cases"][index]
+        check_qafold(info, pair, data)
+        capacity = dory["cases"][index]
+        require(
+            0 < info["tensor_count"] <= capacity["max_matrices"]
+            and 0 < info["bucket_count"] <= capacity["max_buckets"]
+            and info["logical_log"] == capacity["capacity_log"]
+            and info["naive_entries"] >= info["stream_entries"]
+            and 0 < info["physical_entries"] <= info["stream_entries"] <= 2 ** info["logical_log"],
+            f"{pair['case']}: inconsistent model geometry or public capacity",
+        )
+    return data
+
+
+def section6_rows(data):
+    for pair in data["cases"]:
         label = CASES[pair["case"]]
-        require(pair["input_match"] is True, f"{label}: unmatched input streams")
         for backend in ("Jolt", "QAFold"):
             record = pair[backend.lower()]
+            date = data[backend.lower() + "_date"]
+            wrapper = ""
+            wiring = ""
             if backend == "Jolt":
                 checks = ("shape_verified", "decoded_proof_verified")
                 commit = record["commit_s"]
@@ -45,7 +150,16 @@ def section6_rows():
                 reg_bytes = 0
                 reg_verify = 0
             else:
-                checks = ("registration_verified", "opening_verified")
+                checks = (
+                    "registration_verified",
+                    "opening_verified",
+                    "native_verified",
+                    "application_verified",
+                )
+                wrapper = "v6"
+                wiring = (
+                    record["registration_wiring_bytes"] + record["opening_wiring_bytes"]
+                ) / 1024
                 commit = (
                     record["commit_s"]
                     + record["certificate_s"]
@@ -79,16 +193,21 @@ def section6_rows():
                 "opening_verifier_s": record["opening_verifier_s"],
                 "prover_setup_s": record.get("prover_setup_s", ""),
                 "verifier_setup_s": record.get("verifier_setup_s", ""),
+                "measurement_date": date,
+                "qafold_wrapper": wrapper,
+                "wiring_proof_KiB": wiring,
             }
 
 
 def section6_markdown(rows):
     lines = [
-        "# Section 6 measurements",
+        "# Section 6 measurements with the QAFold v6 wrapper",
         "",
         "Each row covers one commitment and one multipoint opening for Llama 3.1.",
         "Each backend ran once per case on a shared CPU server with 64 prover threads.",
-        "The two backends used matching input streams. All eight runs passed verification.",
+        f"ParComm(Jolt) uses the Dory measurements from {rows[0]['measurement_date']}.",
+        f"ParComm(QAFold) uses the v6 runs from {rows[1]['measurement_date']}.",
+        "All eight runs passed verification. The runs took place under different loads.",
         "",
         "## First use",
         "",
@@ -102,7 +221,7 @@ def section6_markdown(rows):
         lines.append(
             f"| {row['scenario']} | {row['backend']} | {row['commit_phase_s']:,.3f} "
             f"| {row['opening_phase_s']:,.3f} | {row['prover_s']:,.3f} | {row['proof_KiB']:,.3f} "
-            f"| {row['verifier_s']:,.3f} | {row['peak_RSS_GiB']:,.3f} | {row['setup_s']:,.3f} |"
+            f"| {row['verifier_s']:,.6f} | {row['peak_RSS_GiB']:,.3f} | {row['setup_s']:,.3f} |"
         )
     lines.extend(
         [
@@ -125,102 +244,21 @@ def section6_markdown(rows):
         if row["backend"] == "ParComm(QAFold)":
             lines.append(
                 f"| {row['scenario']} | {row['registration_proof_KiB']:,.3f} "
-                f"| {row['registration_verifier_s']:,.3f} | {row['opening_phase_s']:,.3f} "
-                f"| {row['opening_proof_KiB']:,.3f} | {row['opening_verifier_s']:,.3f} |"
+                f"| {row['registration_verifier_s']:,.6f} | {row['opening_phase_s']:,.3f} "
+                f"| {row['opening_proof_KiB']:,.3f} | {row['opening_verifier_s']:,.6f} |"
             )
     lines.extend(
         [
             "",
-            "[CSV](summary.csv) | [Records and metric definitions](reference/README.md) | "
-            "[Historical results](reference/legacy-summary.md)",
+            "The v6 wrapper proves the preprocessed shift and Spartan matrix evaluations.",
+            "The CSV reports their combined size in `wiring_proof_KiB`.",
+            "These bytes are already included in the proof totals.",
+            "",
+            "[CSV](summary.csv) | [Records and definitions](reference/README.md) | "
+            "[Dory breakdown](reference/section6/dory-breakdown.json) | "
+            "[QAFold breakdown](reference/section6/qafold-breakdown.json)",
         ]
     )
-    return "\n".join(lines) + "\n"
-
-
-def legacy_metric(text, case, name, unit):
-    match = re.search(rf"\| {name} \| ([\d.]+) {unit}", text)
-    require(match, f"{case}: missing {name}")
-    return float(match[1])
-
-
-def legacy_rows():
-    for label in CASES.values():
-        case = label.replace(" ", "_").replace("-", "")
-        text = (REFERENCE / f"result_llama{case}.log").read_text(encoding="utf-8")
-        require("verified_marker=SECTION6_E2E_VERIFIED" in text, f"{case}: missing Jolt marker")
-
-        commit = legacy_metric(text, case, "Commit time", "s")
-        opening = legacy_metric(text, case, "Open time", "s")
-        setup = re.findall(r"^setup_seconds=([\d.]+)$", text, re.MULTILINE)
-        yield dict(
-            backend="Jolt",
-            case=case,
-            mode="original archived configuration",
-            prover_s=commit + opening,
-            commit_s=commit,
-            open_s=opening,
-            verifier_s=legacy_metric(text, case, "Verifier time", "s"),
-            peak_rss_gib=legacy_metric(text, case, "Peak RSS", "GiB"),
-            prover_setup_s=float(setup[-1]) if setup else "",
-            verifier_setup_s="",
-            precision="rounded original final-results table",
-        )
-
-    records = json.loads((REFERENCE / "qafold-measurements.json").read_text(encoding="utf-8-sig"))
-    require(
-        [entry["label"].split("-")[0] for entry in records] == list(CASES),
-        "Unexpected historical QAFold cases",
-    )
-    for entry in records:
-        case = entry["label"].split("-")[0]
-        result = entry["result"]
-        verification = entry["verification"]
-        require(
-            result["verified"] is True
-            and verification["verified"] is True
-            and result["cache_mode"] == "recompute"
-            and result["prover_profile"]["native_openings"] == 1
-            and verification["profile"]["native_openings"] == 1,
-            f"{case}: expected one verified historical QAFold opening",
-        )
-        opening = result["opening_with_serialization_seconds"]
-        total = result["total_prover_seconds"]
-        require(
-            abs(total - result["commit_seconds"] - opening) < 1e-8,
-            f"{case}: inconsistent historical QAFold prover total",
-        )
-        yield dict(
-            backend="QAFold",
-            case=case,
-            mode="low memory",
-            prover_s=total,
-            commit_s=result["commit_seconds"],
-            open_s=opening,
-            verifier_s=verification["verification_with_read_decode_seconds"],
-            peak_rss_gib=entry["peak_rss_kib"] / 2**20,
-            prover_setup_s=result["setup_seconds"],
-            verifier_setup_s=verification["setup_seconds"],
-            precision="original JSON measurements; one run",
-        )
-
-
-def legacy_markdown(rows):
-    lines = [
-        "# Historical measurements",
-        "",
-        "The historical QAFold runs expose shape, point and value and omit the ZK wrapper.",
-        "Jolt uses the hidden relation. Its times come from rounded final tables.",
-        "Both sets exclude setup. See the [Section 6 measurements](../summary.md) for the later runs.",
-        "",
-        "| Backend | Case | Prover s | Verifier s | Peak GiB |",
-        "|---|---|---:|---:|---:|",
-    ]
-    for row in rows:
-        lines.append(
-            f"| {row['backend']} | {row['case']} | {row['prover_s']:.3f} "
-            f"| {row['verifier_s']:.4f} | {row['peak_rss_gib']:.2f} |"
-        )
     return "\n".join(lines) + "\n"
 
 
@@ -238,13 +276,10 @@ def main():
         "--check", action="store_true", help="fail on missing or stale tables without writing"
     )
     args = parser.parse_args()
-    current = list(section6_rows())
-    historical = list(legacy_rows())
+    rows = list(section6_rows(section6_records()))
     outputs = {
-        RESULTS / "summary.csv": csv_text(current),
-        RESULTS / "summary.md": section6_markdown(current),
-        REFERENCE / "legacy-summary.csv": csv_text(historical),
-        REFERENCE / "legacy-summary.md": legacy_markdown(historical),
+        RESULTS / "summary.csv": csv_text(rows),
+        RESULTS / "summary.md": section6_markdown(rows),
     }
     for path, content in outputs.items():
         if args.check:
@@ -253,7 +288,7 @@ def main():
         else:
             path.write_bytes(content.encode("utf-8"))
     if args.check:
-        print("Section 6 and historical summaries match their reference records.")
+        print("Section 6 summaries match the Dory and QAFold v6 records.")
     else:
         print(outputs[RESULTS / "summary.md"], end="")
 

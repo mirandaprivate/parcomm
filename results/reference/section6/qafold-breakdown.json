@@ -1,0 +1,296 @@
+{
+  "date": "2026-12-22",
+  "source_sha256": {
+    "qafold/summary.json": "0cf205eff90b3131cc6f45bdeb22dae616fb9ae3da696b70602e5843c7046e0f"
+  },
+  "cases": [
+    {
+      "case": "8b8",
+      "field": "f65521-ext8",
+      "tensor_count": 291,
+      "bucket_count": 489,
+      "stream_entries": 8053329920,
+      "physical_entries": 8030261248,
+      "logical_log": 34,
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 7,
+        "merged_switches": 2,
+        "packed_log": 4,
+        "query_rf_bits": 100,
+        "terminal_log": 10
+      },
+      "aux_interleave_log": 7,
+      "reg_interleave_log": 8,
+      "native_setup_s": 17.294037428,
+      "input_s": 48.032449331,
+      "claim_generation_s": 0.856471167,
+      "peak_rss_kib": {
+        "native": 19049204,
+        "register": 16391432,
+        "prove": 42611872,
+        "verify-registration": 7766332,
+        "verify": 17415728
+      },
+      "registration": {
+        "backend": "parcomm-section6-registration-wiring-v6",
+        "prover_setup_s": 49.945092667,
+        "verifier_setup_s": 48.974746011,
+        "witness_s": 0.606203081,
+        "zk_prover_s": 8.506185746,
+        "wiring_prover_s": 2.952882442,
+        "read_decode_s": 0.003069128,
+        "zk_verifier_s": 0.026812651,
+        "public_mle_s": 3.9972e-05,
+        "public_slots": 4078,
+        "shift_verify_s": 0.018856551,
+        "matrix_verify_s": 0.00161537,
+        "proof_bytes": {
+          "header": 48,
+          "main": 890864,
+          "shift": 2457881,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "opening": {
+        "backend": "parcomm-section6-joint-wiring-v6",
+        "prover_setup_s": 94.934828497,
+        "verifier_setup_s": 88.619326433,
+        "witness_s": 2.04875285,
+        "zk_prover_s": 19.26843895,
+        "wiring_prover_s": 5.509128333,
+        "read_decode_s": 0.003875443,
+        "zk_verifier_s": 0.025145732,
+        "public_mle_s": 4.2417e-05,
+        "public_slots": 4330,
+        "shift_verify_s": 0.015843961,
+        "matrix_verify_s": 0.00162896,
+        "proof_bytes": {
+          "header": 48,
+          "main": 951440,
+          "shift": 3697193,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "naive_entries": 8858636288
+    },
+    {
+      "case": "8b16",
+      "field": "koalabear-ext4",
+      "tensor_count": 291,
+      "bucket_count": 489,
+      "stream_entries": 8053329920,
+      "physical_entries": 8030261248,
+      "logical_log": 34,
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 7,
+        "merged_switches": 2,
+        "packed_log": 4,
+        "query_rf_bits": 100,
+        "terminal_log": 11
+      },
+      "aux_interleave_log": 7,
+      "reg_interleave_log": 8,
+      "native_setup_s": 32.841004982,
+      "input_s": 87.039020446,
+      "claim_generation_s": 0.749809123,
+      "peak_rss_kib": {
+        "native": 32840448,
+        "register": 14890940,
+        "prove": 41531992,
+        "verify-registration": 5989592,
+        "verify": 19214036
+      },
+      "registration": {
+        "backend": "parcomm-section6-registration-wiring-v6",
+        "prover_setup_s": 64.81438039,
+        "verifier_setup_s": 64.292775637,
+        "witness_s": 0.435710663,
+        "zk_prover_s": 7.65456576,
+        "wiring_prover_s": 2.243720209,
+        "read_decode_s": 0.002620661,
+        "zk_verifier_s": 0.019228757,
+        "public_mle_s": 3.9758e-05,
+        "public_slots": 4078,
+        "shift_verify_s": 0.010372832,
+        "matrix_verify_s": 0.001603499,
+        "proof_bytes": {
+          "header": 48,
+          "main": 890864,
+          "shift": 2322937,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "opening": {
+        "backend": "parcomm-section6-joint-wiring-v6",
+        "prover_setup_s": 111.33563973,
+        "verifier_setup_s": 108.667570955,
+        "witness_s": 1.3097194220000001,
+        "zk_prover_s": 19.317109234,
+        "wiring_prover_s": 5.106364826,
+        "read_decode_s": 0.003902184,
+        "zk_verifier_s": 0.025418959,
+        "public_mle_s": 4.3157e-05,
+        "public_slots": 4330,
+        "shift_verify_s": 0.015964117,
+        "matrix_verify_s": 0.001636889,
+        "proof_bytes": {
+          "header": 48,
+          "main": 951440,
+          "shift": 3650249,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "naive_entries": 8858636288
+    },
+    {
+      "case": "70b8",
+      "field": "f65521-ext8",
+      "tensor_count": 723,
+      "bucket_count": 1209,
+      "stream_entries": 70599843840,
+      "physical_entries": 70553706496,
+      "logical_log": 37,
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 7,
+        "merged_switches": 2,
+        "packed_log": 6,
+        "query_rf_bits": 100,
+        "terminal_log": 13
+      },
+      "aux_interleave_log": 8,
+      "reg_interleave_log": 9,
+      "native_setup_s": 137.382372995,
+      "input_s": 374.947148143,
+      "claim_generation_s": 6.371317893,
+      "peak_rss_kib": {
+        "native": 135302400,
+        "register": 28611924,
+        "prove": 52512480,
+        "verify-registration": 13168656,
+        "verify": 29833400
+      },
+      "registration": {
+        "backend": "parcomm-section6-registration-wiring-v6",
+        "prover_setup_s": 227.709137848,
+        "verifier_setup_s": 231.49990987,
+        "witness_s": 1.125134727,
+        "zk_prover_s": 13.26953127,
+        "wiring_prover_s": 3.286484535,
+        "read_decode_s": 0.002737145,
+        "zk_verifier_s": 0.022484694,
+        "public_mle_s": 4.1025e-05,
+        "public_slots": 4204,
+        "shift_verify_s": 0.011013357,
+        "matrix_verify_s": 0.001624279,
+        "proof_bytes": {
+          "header": 48,
+          "main": 950112,
+          "shift": 2510777,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "opening": {
+        "backend": "parcomm-section6-joint-wiring-v6",
+        "prover_setup_s": 270.733292209,
+        "verifier_setup_s": 260.843510914,
+        "witness_s": 2.160397966,
+        "zk_prover_s": 23.498394091,
+        "wiring_prover_s": 5.896864507,
+        "read_decode_s": 0.004143581,
+        "zk_verifier_s": 0.029422121,
+        "public_mle_s": 4.2996e-05,
+        "public_slots": 4333,
+        "shift_verify_s": 0.018747437,
+        "matrix_verify_s": 0.001630004,
+        "proof_bytes": {
+          "header": 48,
+          "main": 1004240,
+          "shift": 4258257,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "naive_entries": 78652907520
+    },
+    {
+      "case": "70b16",
+      "field": "koalabear-ext4",
+      "tensor_count": 723,
+      "bucket_count": 1209,
+      "stream_entries": 70599843840,
+      "physical_entries": 70553706496,
+      "logical_log": 37,
+      "config": {
+        "chunk_log": 30,
+        "interleave_log": 7,
+        "merged_switches": 2,
+        "packed_log": 6,
+        "query_rf_bits": 100,
+        "terminal_log": 14
+      },
+      "aux_interleave_log": 7,
+      "reg_interleave_log": 8,
+      "native_setup_s": 260.632108091,
+      "input_s": 783.415656903,
+      "claim_generation_s": 6.774914516,
+      "peak_rss_kib": {
+        "native": 274820992,
+        "register": 29856768,
+        "prove": 50469176,
+        "verify-registration": 29860608,
+        "verify": 46166408
+      },
+      "registration": {
+        "backend": "parcomm-section6-registration-wiring-v6",
+        "prover_setup_s": 379.734413463,
+        "verifier_setup_s": 393.943870033,
+        "witness_s": 0.469181952,
+        "zk_prover_s": 7.90491581,
+        "wiring_prover_s": 2.789302172,
+        "read_decode_s": 0.002714671,
+        "zk_verifier_s": 0.021707442,
+        "public_mle_s": 4.1712e-05,
+        "public_slots": 4078,
+        "shift_verify_s": 0.010688165,
+        "matrix_verify_s": 0.001617967,
+        "proof_bytes": {
+          "header": 48,
+          "main": 890864,
+          "shift": 2418361,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "opening": {
+        "backend": "parcomm-section6-joint-wiring-v6",
+        "prover_setup_s": 440.592383934,
+        "verifier_setup_s": 427.705278824,
+        "witness_s": 1.691818611,
+        "zk_prover_s": 25.067679985,
+        "wiring_prover_s": 5.778185785,
+        "read_decode_s": 0.00436604,
+        "zk_verifier_s": 0.167754898,
+        "public_mle_s": 4.4474e-05,
+        "public_slots": 4333,
+        "shift_verify_s": 0.016982769,
+        "matrix_verify_s": 0.139849046,
+        "proof_bytes": {
+          "header": 48,
+          "main": 1004240,
+          "shift": 4179249,
+          "matrix": 438976,
+          "wiring_trailer": 16
+        }
+      },
+      "naive_entries": 78652907520
+    }
+  ]
+}

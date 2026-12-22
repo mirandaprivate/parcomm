@@ -140,8 +140,7 @@ outside this test.
 
 Use the [native targets](../../benchmarks/qafold/README.md) and
 [outer proof driver](../../benchmarks/qafold_zk/README.md) to compile
-the prepared Section 6 sources directly. The commands below describe
-the earlier workflow for reproducing the patched source tree.
+the prepared Section 6 sources directly.
 
 ## Model inputs
 
