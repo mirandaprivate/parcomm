@@ -6,6 +6,9 @@
   "cases": [
     {
       "case": "8b8",
+      "terminal_claim_count": 38,
+      "physical_dory_proof_count": 2,
+      "proof_sha256": "a8f38e75bea94d82e0723b309d6a694e8a745903ed8a62819ee076d3aac37cbb",
       "max_matrices": 512,
       "max_buckets": 8192,
       "point_width": 18,
@@ -55,6 +58,9 @@
     },
     {
       "case": "8b16",
+      "terminal_claim_count": 38,
+      "physical_dory_proof_count": 2,
+      "proof_sha256": "715e913a0f550d73c460cfdb7679e8d347f8c3072d268910351127c4a4527063",
       "max_matrices": 512,
       "max_buckets": 8192,
       "point_width": 18,
@@ -104,6 +110,9 @@
     },
     {
       "case": "70b8",
+      "terminal_claim_count": 38,
+      "physical_dory_proof_count": 2,
+      "proof_sha256": "6895d85140b3ddc0e1df33f7b03aacd447fd91b390cbc98fa6d4e46b2a5a0805",
       "max_matrices": 1024,
       "max_buckets": 16384,
       "point_width": 18,
@@ -153,6 +162,9 @@
     },
     {
       "case": "70b16",
+      "terminal_claim_count": 38,
+      "physical_dory_proof_count": 2,
+      "proof_sha256": "72168cbd7ee4dc821587442a14a2a4ea401794d59e8057721d9f6754b653ca89",
       "max_matrices": 1024,
       "max_buckets": 16384,
       "point_width": 18,

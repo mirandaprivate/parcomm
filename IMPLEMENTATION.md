@@ -63,7 +63,10 @@ behavior and do not establish a general security theorem.
 
 [The metric definitions](results/reference/README.md) specify which phases
 enter the first-use and per-opening columns. [The table generator](scripts/summarize.py)
-reads the public measurements and checks acceptance markers before formatting.
+checks acceptance markers and measurement totals before rendering all seven
+[paper tables](results/paper-tables.md). The [run checker](scripts/check_run.py)
+recomputes first-use metrics from the outputs of a new Cargo run.
+It leaves the release records untouched.
 The [standalone comparisons](benchmarks/README.md) use separate drivers and
 measurement boundaries.
 

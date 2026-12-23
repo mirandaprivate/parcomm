@@ -36,6 +36,20 @@ fn seconds(record: &Value, name: &str) -> Result<f64> {
         .with_context(|| format!("Invalid {name}"))
 }
 
+// The native total covers issuance and a fresh shape registration. The two
+// wrapper times are added separately, after checking the native log.
+fn native_commit_seconds(record: &Value, opening: f64) -> Result<f64> {
+    let commit = seconds(record, "commit_seconds")?
+        + seconds(record, "certificate_issue_seconds")?
+        + seconds(record, "registration_prove_seconds")?;
+    let reported = seconds(record, "total_prover_seconds")?;
+    ensure!(
+        (commit + opening - reported).abs() <= 1e-9,
+        "Native prover total differs from commitment, issuance, registration and opening"
+    );
+    Ok(commit)
+}
+
 fn measured(dir: &Path, stage: &str, binary: &Path, threads: &str) -> Command {
     let mut cmd = Command::new("/usr/bin/time");
     cmd.args(["-f", "%M", "-o"])
@@ -230,13 +244,15 @@ pub(super) fn run(dir: &Path, key: &str, input: &Input, public: bool) -> Result<
     } else {
         read(&dir.join("native.log"))?
     };
-    let mut commit = seconds(&record, "commit_seconds")?;
     let mut open = seconds(&record, "opening_with_serialization_seconds")?;
+    let mut commit = if public {
+        seconds(&record, "commit_seconds")?
+    } else {
+        native_commit_seconds(&record, open)?
+    };
     let mut setup = seconds(&record, "setup_seconds")?;
     let mut peak = rss(dir, "native")?;
     let (bytes, verify_s) = if let Some(binary) = outer {
-        commit += seconds(&record, "certificate_issue_seconds")?
-            + seconds(&record, "registration_prove_seconds")?;
         let mut bytes = 0;
         let mut verify_s = 0.;
         let application = dir.join("application");
@@ -342,6 +358,21 @@ pub(super) fn run(dir: &Path, key: &str, input: &Input, public: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_total_includes_new_registration_but_not_reuse_or_setup() {
+        let mut record = json!({
+            "commit_seconds": 1.0, "certificate_issue_seconds": 0.25,
+            "registration_prove_seconds": 0.75, "registration_reuse_seconds": 0.0,
+            "setup_seconds": 12.0, "total_prover_seconds": 5.0
+        });
+        assert_eq!(native_commit_seconds(&record, 3.0).unwrap(), 2.0);
+        record["total_prover_seconds"] = json!(4.25);
+        assert!(native_commit_seconds(&record, 3.0).is_err());
+        record["registration_prove_seconds"] = json!(0.0);
+        record["registration_reuse_seconds"] = json!(0.75);
+        assert_eq!(native_commit_seconds(&record, 3.0).unwrap(), 1.25);
+    }
 
     #[test]
     fn outer_stages_require_their_own_preprocessed_format() {

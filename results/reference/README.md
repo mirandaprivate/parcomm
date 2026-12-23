@@ -8,20 +8,23 @@ prover threads on a shared server. The timings reflect different loads.
 
 ## Check or regenerate the tables
 
-Run from the repository root with Python 3.8 or later and the standard library.
+Run from the repository root with Python 3.10 or later and the standard library.
 
 ```bash
 python3 scripts/summarize.py --check   # Verify the records and tables without writing
-python3 scripts/summarize.py           # Regenerate the Markdown and CSV summaries
+python3 scripts/summarize.py           # Regenerate all paper tables and both summaries
 ```
 
 The script checks the [checksums](section6/SHA256SUMS), case order, backend
 identifiers, verification flags and phase totals across three public records.
+The [paper tables](../paper-tables.md) use the original measurements to avoid
+rounding twice. For example, the QAFold 70B 8-bit opening rounds directly
+from 150.354907688 s to 150.35 s.
 
 | Record | Contents |
 |---|---|
 | [Measurements](section6/measurements.json) | Times, sizes, peak memory, acceptance flags and digests of the QAFold public proofs |
-| [Dory breakdown](section6/dory-breakdown.json) | Public capacity, packing factor, persistent commitment bytes, component timings, opening proof bytes and cumulative peak RSS |
+| [Dory breakdown](section6/dory-breakdown.json) | Public capacity, packing factor, persistent commitment bytes, component timings, terminal claim and Dory opening counts, proof digest, opening proof bytes and cumulative peak RSS |
 | [QAFold breakdown](section6/qafold-breakdown.json) | Model counts, encoding parameters, setup, wrapper timings, proof framing, wiring proofs and process memory |
 
 The `source_sha256` fields identify the original measurement files. The
@@ -32,13 +35,29 @@ generate and verify fresh proofs.
 
 ## Workload
 
-Both backends used Llama 3.1 W8A8 signed weights for 8-bit runs and preserved
-BF16 bit patterns for 16-bit runs. The dimension width was 18 bits. The v6
-runs checked checkpoint shard hashes and the conversion configuration.
-The benchmark piped the converted input to the prover and did not record
-a stream digest for a bytewise comparison across backends. The benchmark
-supplies the expected commitments. Model inference and external
-authentication are outside its scope.
+Both backends used the same Llama 3.1 checkpoint directory names, an
+18-bit dimension width and the same [converter](../../preprocessing/modelconvert.py).
+The converter SHA-256 recorded in both source manifests is
+`f2d07b500be65483bb5158159c95565f5c49801f325a648a76d855c3233f3567`.
+For W8A8 it keeps the native signed bytes, applies symmetric per-tensor
+quantization to the remaining floating-point weights and omits public
+weight scales. The 16-bit cases preserve BF16 bit patterns as signed words.
+
+| Input | Shards | Native I8 tensors | Converted to I8 | BF16 viewed as I16 | Excluded scales |
+|---|---:|---:|---:|---:|---:|
+| [8B 8-bit](checkpoints/8b8.sha256) | 2 | 224 | 67 | 0 | 224 |
+| [8B 16-bit](checkpoints/8b16.sha256) | 4 | 0 | 0 | 291 | 0 |
+| [70B 8-bit](checkpoints/70b8.sha256) | 15 | 560 | 163 | 0 | 560 |
+| [70B 16-bit](checkpoints/70b16.sha256) | 30 | 0 | 0 | 723 | 0 |
+
+The [checkpoint check](../../ARTIFACT.md#checkpoint-identity) compares
+the index and shards with the QAFold v6 input records. Only basenames
+and digests are published. The original upstream model revisions were
+not recorded. Dory recorded the same input profiles without independent
+shard hashes. Neither run saved a digest of the complete converted
+stream, so the records establish matching profiles only.
+The benchmark supplies the expected commitments. Model inference and
+external authentication are outside its scope.
 
 | Model | Matrix slots | Logical capacity | Dory bucket limit |
 |---|---:|---:|---:|
@@ -83,7 +102,9 @@ after subtracting the listed components. The point conversion and TBV
 evaluation times together cover joint lookup, TBV compilation and evaluation.
 The verifier reports these together. The proof breakdown separates the joint
 lookup bytes from the TBV bytes. The persistent commitment is reported
-separately as `commitment_bytes`.
+separately as `commitment_bytes`. Each opening batches 38 terminal
+claims and uses two physical Dory proofs in total. These counts and
+the serialized proof digests come from the archived Dory run logs.
 
 The `cumulative_peak_rss_kib` samples track the process high-water mark
 through successive phases. They cannot be summed or interpreted as memory

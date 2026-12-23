@@ -10,6 +10,11 @@ import math
 import re
 from pathlib import Path
 
+if __package__:
+    from .paper_tables import paper_tables
+else:
+    from paper_tables import paper_tables
+
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 REFERENCE = RESULTS / "reference"
 CASES = {"8b8": "8B 8-bit", "8b16": "8B 16-bit", "70b8": "70B 8-bit", "70b16": "70B 16-bit"}
@@ -40,11 +45,21 @@ def check_dory(detail, expected):
     require(peaks[-1] == expected["peak_rss_kib"], f"{label}: RSS mismatch")
     require(detail["kappa"] == (32 if label.endswith("16") else 64), f"{label}: unexpected kappa")
     require(detail["commitment_bytes"] > 0, f"{label}: missing persistent commitment")
+    require(
+        detail["terminal_claim_count"] == 38 and detail["physical_dory_proof_count"] == 2,
+        f"{label}: unexpected Dory batching profile",
+    )
+    require(re.fullmatch(r"[0-9a-f]{64}", detail["proof_sha256"]), f"{label}: bad Dory digest")
 
 
 def check_qafold(detail, pair, metadata):
     label = pair["case"]
     expected = pair["qafold"]
+    manifest = REFERENCE / "checkpoints" / f"{label}.sha256"
+    require(
+        hashlib.sha256(manifest.read_bytes()).hexdigest() == detail["checkpoint_manifest_sha256"],
+        f"{label}: checkpoint manifest checksum mismatch",
+    )
     field = "koalabear-ext4" if label.endswith("16") else "f65521-ext8"
     require(detail["field"] == pair["qafold_field"] == field, f"{label}: unexpected QAFold field")
 
@@ -130,7 +145,21 @@ def section6_records():
             and 0 < info["physical_entries"] <= info["stream_entries"] <= 2 ** info["logical_log"],
             f"{pair['case']}: inconsistent model geometry or public capacity",
         )
-    return data
+        # The geometry table shares one row across both input widths.
+        if index % 2:
+            previous = qafold["cases"][index - 1]
+            geometry = (
+                "tensor_count",
+                "bucket_count",
+                "physical_entries",
+                "stream_entries",
+                "naive_entries",
+            )
+            require(
+                all(info[key] == previous[key] for key in geometry),
+                f"{pair['case']}: model geometry differs between input widths",
+            )
+    return data, dory["cases"], qafold["cases"]
 
 
 def section6_rows(data):
@@ -179,13 +208,13 @@ def section6_rows(data):
             yield {
                 "scenario": label,
                 "backend": f"ParComm({backend})",
-                "commit_phase_s": round(commit, 9),
-                "opening_phase_s": round(opening, 9),
-                "prover_s": round(commit + opening, 9),
+                "commit_phase_s": commit,
+                "opening_phase_s": opening,
+                "prover_s": commit + opening,
                 "proof_KiB": (reg_bytes + record["opening_bytes"]) / 1024,
-                "verifier_s": round(reg_verify + record["opening_verifier_s"], 9),
+                "verifier_s": reg_verify + record["opening_verifier_s"],
                 "peak_RSS_GiB": record["peak_rss_kib"] / 2**20,
-                "setup_s": round(setup, 9),
+                "setup_s": setup,
                 "verified": True,
                 "registration_proof_KiB": reg_bytes / 1024 if reg_bytes else "",
                 "opening_proof_KiB": record["opening_bytes"] / 1024,
@@ -266,7 +295,10 @@ def csv_text(rows):
     output = io.StringIO()
     writer = csv.DictWriter(output, fieldnames=rows[0].keys(), lineterminator="\n")
     writer.writeheader()
-    writer.writerows(rows)
+    # Retain the original nanosecond precision of the published CSV.
+    times = ("commit_phase_s", "opening_phase_s", "prover_s", "verifier_s", "setup_s")
+    for row in rows:
+        writer.writerow({**row, **{key: round(row[key], 9) for key in times}})
     return output.getvalue()
 
 
@@ -276,10 +308,12 @@ def main():
         "--check", action="store_true", help="fail on missing or stale tables without writing"
     )
     args = parser.parse_args()
-    rows = list(section6_rows(section6_records()))
+    data, dory, qafold = section6_records()
+    rows = list(section6_rows(data))
     outputs = {
         RESULTS / "summary.csv": csv_text(rows),
         RESULTS / "summary.md": section6_markdown(rows),
+        RESULTS / "paper-tables.md": paper_tables(rows, dory, qafold),
     }
     for path, content in outputs.items():
         if args.check:
@@ -288,7 +322,7 @@ def main():
         else:
             path.write_bytes(content.encode("utf-8"))
     if args.check:
-        print("Section 6 summaries match the Dory and QAFold v6 records.")
+        print("Section 6 summaries and paper tables match the Dory and QAFold v6 records.")
     else:
         print(outputs[RESULTS / "summary.md"], end="")
 

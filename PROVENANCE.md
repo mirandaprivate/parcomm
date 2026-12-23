@@ -34,6 +34,27 @@ with synthetic inputs or separately obtained checkpoints.
   The [outer workspace](benchmarks/qafold_zk/README.md) builds the
   [prepared Binius64 crates](third_party/binius64/README.md) directly.
   Its v6 registration and opening frames are `PCS6WR06` and `PCS6WJ06`.
-- The [component source records](benchmarks/source-origin.json) identify
-  the inputs to the standalone benchmark adapters before reformatting.
-  See [licenses](LICENSES.md) for third-party attribution.
+
+### blake2s_simd
+
+The two field directories contain identical local copies of
+[`blake2s_simd` 0.5.4](https://github.com/oconnor663/blake2_simd/tree/1506f4ed9d497784a938346d37aa2fc965d1b779).
+The published crate records this revision in `.cargo_vcs_info.json`. Its
+SHA-256 is `35b57973afefe9deca73335c5e1a03d50672f8af5e87233ae152bcf4f337d972`.
+Both copies retain the packaged Cargo manifest. Local changes include
+[buffered updates](qafold/f65521/vendor/blake2s_simd/PATCH.md) and
+[row hashing](qafold/f65521/vendor/blake2s_simd/src/rows.rs).
+See [licenses](LICENSES.md) for attribution.
+
+## Benchmark source paths
+
+The [component source records](benchmarks/source-origin.json) identify
+the original inputs before the benchmark code was reorganized. Their hashes
+describe those inputs. The following entries now have different paths.
+
+| Original path under `benchmarks/` | Current location or replacement |
+|---|---|
+| `modelconvert.py` | [Checkpoint converter](preprocessing/modelconvert.py) |
+| `packed_eo/packed_eo_*.inc.rs` | [Five arithmetic kernels](batch/src/bucketed_ip/bitwidth/) |
+| `packed_eo/packed_eo_bitwidth_v6.rs` | [Benchmark](benchmarks/dory/benches/packed_eo_bitwidth.rs) and [hidden reduction](batch/src/hidden_packed_eo/bitwidth.rs) |
+| `packed_eo/prepare.py` | The [Cargo benchmark](benchmarks/packed_eo/README.md#check-one-width) builds directly from the checked-in sources and needs no preparation script. |

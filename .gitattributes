@@ -20,6 +20,7 @@
 /qafold/koalabear/** -text
 /qafold/section6/** -text
 /results/reference/** -text
+/results/reference/checkpoints/*.sha256 text eol=lf
 /benchmarks/** -text
 /benchmarks/**/*.sh text eol=lf
 /benchmarks/flashprove/upstream/** -text

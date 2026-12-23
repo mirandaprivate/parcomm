@@ -102,6 +102,9 @@ __pycache__/
 !/results/reference/
 /results/reference/*
 !/results/reference/README.md
+!/results/reference/checkpoints/
+/results/reference/checkpoints/*
+!/results/reference/checkpoints/*.sha256
 !/results/reference/section6/
 /results/reference/section6/*
 !/results/reference/section6/measurements.json
@@ -110,6 +113,7 @@ __pycache__/
 !/results/reference/section6/SHA256SUMS
 !/results/summary.csv
 !/results/summary.md
+!/results/paper-tables.md
 
 # Optional local Cargo dependency mirrors and their machine-local configuration.
 /dependencies/

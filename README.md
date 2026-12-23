@@ -3,9 +3,14 @@
 ParComm commits to model parameter matrices and proves multilinear evaluation
 claims. It supports Jolt/Dory over BN254 and QAFold over two small fields.
 
-[Evaluation guide](ARTIFACT.md) · [Paper to code](IMPLEMENTATION.md) · [Section 6 measurements](results/summary.md) · [CSV](results/summary.csv)
+[Evaluation guide](ARTIFACT.md) · [Paper to code](IMPLEMENTATION.md) · [Paper tables](results/paper-tables.md) · [Summary](results/summary.md) · [CSV](results/summary.csv)
 
 ## Quick start
+
+To check the published results with Python 3.10+ and its standard library,
+run `python3 scripts/summarize.py --check`. This checks the three reference
+records, the four checkpoint manifests and all seven [paper tables](results/paper-tables.md).
+It requires no model weights. To generate fresh proofs, use the example below.
 
 Run from the repository root on x86-64 Linux or WSL2 with Rustup, a C
 toolchain, a linker and GNU time (`/usr/bin/time`). Install the pinned
@@ -45,8 +50,9 @@ per selected backend, sequentially. The `dory` target measures ParComm.
 Here Jolt supplies the Dory backend for the full hiding protocol.
 
 See the [evaluation guide](ARTIFACT.md#3-reproduce-the-model-workloads) for
-memory requirements, timing boundaries and output files. Use
-`python3 scripts/summarize.py --check` to check the archived tables.
+memory requirements, timing boundaries and output files. For a fresh run,
+pass the directory printed by Cargo to `python3 scripts/check_run.py`.
+Add `--all` to require all eight measurements from the paired model suite.
 
 ## Tests and builds
 
@@ -56,6 +62,8 @@ inputs and require no model weights. For a quick check, run
 suite can take around ten minutes, including the multilinear Brakedown
 tests in `poly-commit`. The [optional Rust Hyrax benchmark](benchmarks/README.md#generated-cpu-checks)
 also needs Rust 1.95 (`rustup toolchain install 1.95 --profile minimal`).
+With NumPy installed, `python3 -m unittest preprocessing.test_modelconvert`
+checks BF16 preservation and equality between streamed and saved BVA inputs.
 
 ```bash
 # Root libraries, Dory tests and benchmark compilation
@@ -89,6 +97,10 @@ corresponding checkpoint through the converter.
 | `8b16` | `Llama-3.1-8B-BF16` | `model.bva.i16` | KoalaBear |
 | `70b8` | `Llama-3.1-70B-W8A8` | `model.bva.i8` | F65521 |
 | `70b16` | `Llama-3.1-70B-BF16-community` | `model.bva.i16` | KoalaBear |
+
+To identify the checkpoint files used in the reference experiments,
+[verify the index and shard checksums](ARTIFACT.md#checkpoint-identity) before conversion.
+The directory names are local conventions. They do not identify an upstream revision.
 
 For a paired run place the BVA file, `model.manifest.json` (Dory) and
 `description.json` (QAFold) together in the case directory. Both backends
@@ -130,7 +142,7 @@ description to the benchmark machine. The conversion environment stays on the pr
 
 For automated resource logging, [scripts/run.py](scripts/run.py) uses GNU `time`
 and streams the checkpoint through the converter. To regenerate the reference
-tables, [scripts/summarize.py](scripts/summarize.py) uses the Python standard library.
+tables, run `python3 scripts/summarize.py` using the standard library.
 
 ## Interpreting the reference results
 

@@ -270,7 +270,13 @@ section6 verify --output DIR");
         model.prove_registration()?
     };
     let reg_wire = registration.to_bytes()?;
+    // Rechecking a cached registration is separate from proving a fresh one.
     let reg_seconds = reg_start.elapsed().as_secs_f64();
+    let (reg_prove, reg_reuse) = if reuse.is_some() {
+        (0.0, reg_seconds)
+    } else {
+        (reg_seconds, 0.0)
+    };
     let (reg_public, reg_private) = model.registration_records(&registration)?;
     let start = Instant::now();
     let mut t = Transcript::new();
@@ -354,10 +360,10 @@ section6 verify --output DIR");
         "input_seconds": input_seconds, "claim_generation_seconds": claim_seconds,
         "native_tree_cache_limit_bytes": tree_limit, "native_tree_cached_bytes": retained,
         "commit_seconds": commit, "certificate_issue_seconds": issue,
-        "registration_prove_seconds": if reuse.is_none() {reg_seconds} else {0.0},
-        "registration_reuse_seconds": if reuse.is_some() {reg_seconds} else {0.0},
+        "registration_prove_seconds": reg_prove,
+        "registration_reuse_seconds": reg_reuse,
         "expected_inputs_seconds": expected_seconds, "registration_bytes": reg_wire.len(),
-        "opening_with_serialization_seconds": prove, "total_prover_seconds": commit + issue + prove,
+        "opening_with_serialization_seconds": prove, "total_prover_seconds": commit + issue + reg_prove + prove,
         "opening_bytes": wire.len(), "large_proof_bytes": opening.large.to_bytes()?.len(),
         "small_proof_bytes": opening.small.len(),"aux_interleave_log":public["aux_interleave_log"],"aux_pcs":"direct-rs-ligero","aux_code_switches":0, "profile": profile,
     });

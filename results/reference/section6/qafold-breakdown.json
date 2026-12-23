@@ -6,6 +6,7 @@
   "cases": [
     {
       "case": "8b8",
+      "checkpoint_manifest_sha256": "00c4158032dba16863f1f2fe1523fd55789e586d5888a98c5a1ae4e1399524ae",
       "field": "f65521-ext8",
       "tensor_count": 291,
       "bucket_count": 489,
@@ -78,6 +79,7 @@
     },
     {
       "case": "8b16",
+      "checkpoint_manifest_sha256": "eb7efa1f5552fb6a604dfc129ea1198c69ae5be36b58933f881253de12329b52",
       "field": "koalabear-ext4",
       "tensor_count": 291,
       "bucket_count": 489,
@@ -150,6 +152,7 @@
     },
     {
       "case": "70b8",
+      "checkpoint_manifest_sha256": "b21ab4ff42e525cd761323ce4a7006ae8741e9cee30cb90079402520c4365e62",
       "field": "f65521-ext8",
       "tensor_count": 723,
       "bucket_count": 1209,
@@ -222,6 +225,7 @@
     },
     {
       "case": "70b16",
+      "checkpoint_manifest_sha256": "1c04b25685cfcad5e6208dc3b770eb79e565ce2d8feb4a8d7c656532522e5681",
       "field": "koalabear-ext4",
       "tensor_count": 723,
       "bucket_count": 1209,
